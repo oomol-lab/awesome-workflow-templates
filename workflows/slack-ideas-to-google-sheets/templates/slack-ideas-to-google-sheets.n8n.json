@@ -1,255 +1,323 @@
 {
+  "name": "Save Slack Ideas to Google Sheets",
   "nodes": [
     {
-      "id": "ec952e64-698b-4e3a-a82d-4474a3bf8b6b",
+      "id": "slack-ideas-to-google-sheets-hook",
       "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
       "position": [
-        900,
-        460
+        0,
+        50
       ],
       "parameters": {
+        "httpMethod": "POST",
         "path": "slack-trigger",
-        "options": {},
-        "httpMethod": "POST"
-      },
-      "typeVersion": 1
-    },
-    {
-      "id": "c6bc7004-9bec-48a3-99f2-e0d89e32730c",
-      "name": "Sticky Note",
-      "type": "n8n-nodes-base.stickyNote",
-      "position": [
-        380,
-        240
-      ],
-      "parameters": {
-        "color": 7,
-        "width": 446,
-        "height": 321,
-        "content": "## Needed pre-work: Add a Slack App\n1. Visit https://api.slack.com/apps, click on `New App` and choose a name and workspace.\n2. Click on `OAuth & Permissions` and scroll down to Scopes -> Bot token Scopes\n3. Add the `chat:write` scope\n4. Head over to `Slash Commands` and click on `Create New Command`\n5. Use `/idea` as the command\n6. Copy the test URL from the **Webhook** node into `Request URL`\n7. Add whatever feels best to the description and usage hint\n8. Go to `Install app` and click install"
-      },
-      "typeVersion": 1
-    },
-    {
-      "id": "e8850a88-b91a-4496-b8d2-a391f17e67ad",
-      "name": "Sticky Note1",
-      "type": "n8n-nodes-base.stickyNote",
-      "position": [
-        1100,
-        198.48837209302332
-      ],
-      "parameters": {
-        "color": 5,
-        "width": 331,
-        "height": 404.36834060988355,
-        "content": "## Setup\n1. Create a Google Sheets document with the columns `Name` and `Creator`\n2. Add your Google Sheets credentials \n3. Fill the setup node below\n4. Create your Slack app (*see other sticky*)\n5. Click `Test` workflow and use the `/idea` comment in Slack\n6. Activate the workflow and exchange the Request URL with the production URL from the webhook"
-      },
-      "typeVersion": 1
-    },
-    {
-      "id": "f1814a18-9301-4e86-9023-e16c5704db65",
-      "name": "Set me up",
-      "type": "n8n-nodes-base.set",
-      "position": [
-        1220,
-        460
-      ],
-      "parameters": {
-        "options": {},
-        "assignments": {
-          "assignments": [
-            {
-              "id": "9bcc3fa7-a09e-48f0-b4ff-2c78264dec2d",
-              "name": "Google Sheets URL",
-              "type": "string",
-              "value": "https://docs.google.com/spreadsheets/d/YOUR_SPREADSHEET_ID/edit"
-            },
-            {
-              "id": "slack-ideas-to-google-sheets-mode",
-              "name": "executionMode",
-              "type": "string",
-              "value": "n8n"
-            }
-          ]
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
         }
-      },
-      "typeVersion": 3.3
+      }
     },
     {
-      "id": "4824c23f-6477-4ee7-a6a0-2b83eaf61430",
-      "name": "Sticky Note2",
-      "type": "n8n-nodes-base.stickyNote",
+      "id": "slack-ideas-to-google-sheets-raw",
+      "name": "Read the original Slack form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
-        1460,
-        380
+        220,
+        50
       ],
       "parameters": {
-        "color": 7,
-        "height": 224.48192284396475,
-        "content": "You can easily support more commands, like `/bug` or `/pain` here"
-      },
-      "typeVersion": 1
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackSignatureInput(headers, raw, nowSeconds) {\n  const timestamp = headers?.[\"x-slack-request-timestamp\"];\n  const signature = headers?.[\"x-slack-signature\"];\n  if (\n    typeof timestamp !== \"string\" ||\n    !/^\\d{10}$/.test(timestamp) ||\n    Math.abs(nowSeconds - Number(timestamp)) > 300 ||\n    typeof signature !== \"string\" ||\n    !/^v0=[a-f0-9]{64}$/.test(signature) ||\n    typeof raw !== \"string\" ||\n    !/^[\\x20-\\x7e]{1,16384}$/.test(raw) ||\n    !/^application\\/x-www-form-urlencoded(?:\\s*;|$)/i.test(headers?.[\"content-type\"] ?? \"\")\n  ) {\n    return { ready: false, base: \"v0:invalid\", signature: \"\" };\n  }\n  return {\n    ready: true,\n    base: \"v0:\" + timestamp + \":\" + raw,\n    signature,\n    raw,\n    retry: /^\\d+$/.test(headers[\"x-slack-retry-num\"] ?? \"\"),\n  };\n}\n\nlet raw = \"\";\ntry {\n  const bytes = await helpers.getBinaryDataBuffer(0, \"data\");\n  if (bytes.length <= 16384 && !bytes.some((byte) => byte < 32 || byte > 126))\n    raw = Buffer.from(bytes).toString(\"ascii\");\n} catch {}\nreturn { json: slackSignatureInput($json.headers, raw, Math.floor(Date.now() / 1000)) };\n"
+      }
     },
     {
-      "id": "f8966efa-0576-48b9-89fe-bf49f10d703b",
-      "name": "Switch",
-      "type": "n8n-nodes-base.switch",
+      "id": "slack-ideas-to-google-sheets-hmac",
+      "name": "Compute the Slack signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
       "position": [
-        1520,
-        460
+        440,
+        50
       ],
       "parameters": {
-        "rules": {
-          "values": [
+        "action": "hmac",
+        "type": "SHA256",
+        "encoding": "hex",
+        "binaryData": false,
+        "dataPropertyName": "digest",
+        "value": "={{ $json.base }}",
+        "secret": "={{ (() => { const secret = $env.SLACK_SIGNING_SECRET; if (typeof secret !== 'string' || secret.length < 16) throw Error('Slack signing secret is unavailable'); return secret; })() }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "slack-ideas-to-google-sheets-admit",
+      "name": "Set me up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        50
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function equalSignature(received, digest) {\n  if (\n    typeof digest !== \"string\" ||\n    !/^[a-f0-9]{64}$/.test(digest) ||\n    typeof received !== \"string\" ||\n    received.length !== 67\n  )\n    return false;\n  const expected = \"v0=\" + digest;\n  let difference = 0;\n  for (let i = 0; i < expected.length; i++)\n    difference |= received.charCodeAt(i) ^ expected.charCodeAt(i);\n  return difference === 0;\n}\n\nfunction parseSlackForm(raw) {\n  const decoded = Object.create(null);\n  const unescape = (value) => decodeURIComponent(value.replaceAll(\"+\", \" \"));\n  for (const pair of raw.split(\"&\")) {\n    const separator = pair.indexOf(\"=\");\n    if (separator < 0) throw new Error(\"Malformed Slack command.\");\n    const key = unescape(pair.slice(0, separator));\n    if (!key || Object.hasOwn(decoded, key)) throw new Error(\"Repeated Slack command field.\");\n    decoded[key] = unescape(pair.slice(separator + 1));\n  }\n  return decoded;\n}\n\nfunction admitSlackIdea(prepared, digest, config) {\n  const refuse = (status, text) => ({\n    ready: false,\n    status,\n    reply: { response_type: \"ephemeral\", text },\n  });\n  if (!prepared.ready || !equalSignature(prepared.signature, digest))\n    return refuse(401, \"Invalid Slack signature.\");\n  let form;\n  try {\n    form = parseSlackForm(prepared.raw);\n  } catch {\n    return refuse(400, \"Malformed Slack command.\");\n  }\n\n  const {\n    team_id: workspace,\n    api_app_id: app,\n    channel_id: channel,\n    user_id: user,\n    command,\n    user_name: userName,\n    response_url: responseUrl,\n    text: name,\n  } = form;\n  if (\n    !/^T[A-Z0-9]{3,}$/.test(config.workspaceId) ||\n    !/^A[A-Z0-9]{3,}$/.test(config.appId) ||\n    typeof config.spreadsheetId !== \"string\" ||\n    !/^[A-Za-z0-9_-]{16,}$/.test(config.spreadsheetId) ||\n    config.spreadsheetId === \"YOUR_SPREADSHEET_ID\" ||\n    typeof config.sheetName !== \"string\" ||\n    !config.sheetName.trim()\n  ) {\n    return refuse(503, \"The idea command needs configuration.\");\n  }\n  if (\n    workspace !== config.workspaceId ||\n    app !== config.appId ||\n    command !== \"/idea\" ||\n    !/^[CGD][A-Z0-9]{3,}$/.test(channel ?? \"\") ||\n    !/^[UW][A-Z0-9]{3,}$/.test(user ?? \"\")\n  ) {\n    return refuse(403, \"This idea command is unavailable in your workspace.\");\n  }\n  const workspaceCallback =\n    /^https:\\/\\/hooks\\.slack\\.com\\/commands\\/(T[A-Z0-9]+)\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9_-]+$/;\n  const compactCallback = /^https:\\/\\/hooks\\.slack\\.com\\/commands\\/[0-9]+\\/[A-Za-z0-9_-]+$/;\n  if (\n    typeof responseUrl !== \"string\" ||\n    responseUrl.length > 768 ||\n    (responseUrl.match(workspaceCallback)?.[1] !== workspace && !compactCallback.test(responseUrl))\n  ) {\n    return refuse(400, \"Invalid Slack response destination.\");\n  }\n  if (prepared.retry) return refuse(200, \"Slack marked this command as a retry.\");\n  if (typeof name !== \"string\" || !name.trim() || name.includes(\"\\u0000\")) {\n    return refuse(200, \"Enter an idea, for example /idea Add a keyboard shortcut.\");\n  }\n  const creator = typeof userName === \"string\" && userName.trim() ? userName : user;\n  const rangeTab = \"'\" + config.sheetName.replaceAll(\"'\", \"''\") + \"'\";\n  const spreadsheetUrl = \"https://sheets.googleapis.com/v4/spreadsheets/\" + config.spreadsheetId;\n  const fields =\n    \"spreadsheetId,sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue))))\";\n  const readUrl =\n    spreadsheetUrl +\n    \"?ranges=\" +\n    encodeURIComponent(rangeTab + \"!A:Z\") +\n    \"&fields=\" +\n    encodeURIComponent(fields);\n  return {\n    ready: true,\n    responseUrl,\n    name,\n    creator,\n    spreadsheetId: config.spreadsheetId,\n    sheetName: config.sheetName,\n    rangeTab,\n    spreadsheetUrl,\n    readUrl,\n  };\n}\n\nconst config = {\n  workspaceId: \"YOUR_SLACK_WORKSPACE_ID\",\n  appId: \"YOUR_SLACK_APP_ID\",\n  spreadsheetId: \"YOUR_SPREADSHEET_ID\",\n  sheetName: \"Sheet1\",\n};\nreturn {\n  json: admitSlackIdea($(\"Read the original Slack form\").first().json, $json.digest, config),\n};\n"
+      }
+    },
+    {
+      "id": "slack-ideas-to-google-sheets-accepted",
+      "name": "Is the Slack command verified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        50
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
             {
-              "outputKey": "New idea",
-              "conditions": {
-                "options": {
-                  "leftValue": "",
-                  "caseSensitive": true,
-                  "typeValidation": "strict"
-                },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    },
-                    "leftValue": "={{ $('Webhook').item.json.body.command }}",
-                    "rightValue": "/idea"
-                  }
-                ]
-              },
-              "renameOutput": true
-            },
-            {
-              "outputKey": "Add more here",
-              "conditions": {
-                "options": {
-                  "leftValue": "",
-                  "caseSensitive": true,
-                  "typeValidation": "strict"
-                },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "id": "25221a2c-18e9-47f6-a112-0edc85b63cda",
-                    "operator": {
-                      "name": "filter.operator.equals",
-                      "type": "string",
-                      "operation": "equals"
-                    },
-                    "leftValue": "={{ $('Webhook').item.json.body.command }}",
-                    "rightValue": "/some-other-command"
-                  }
-                ]
-              },
-              "renameOutput": true
+              "id": "slack-ideas-to-google-sheets-approved",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
           ]
         },
         "options": {}
-      },
-      "typeVersion": 3
+      }
     },
     {
-      "id": "1caf810e-8b40-4430-8840-8e17a176b67a",
-      "name": "Add to Google Sheets",
-      "type": "n8n-nodes-base.googleSheets",
+      "id": "slack-ideas-to-google-sheets-ack",
+      "name": "Acknowledge Slack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
       "position": [
-        1780,
-        360
+        1100,
+        50
       ],
       "parameters": {
-        "columns": {
-          "value": {
-            "Name": "={{ $('Webhook').item.json.body.text }}",
-            "Creator": "={{ $('Webhook').item.json.body.user_name }}"
-          },
-          "schema": [
-            {
-              "id": "Name",
-              "type": "string",
-              "display": true,
-              "removed": false,
-              "required": false,
-              "displayName": "Name",
-              "defaultMatch": false,
-              "canBeUsedToMatch": true
-            },
-            {
-              "id": "Creator",
-              "type": "string",
-              "display": true,
-              "required": false,
-              "displayName": "Creator",
-              "defaultMatch": false,
-              "canBeUsedToMatch": true
-            }
-          ],
-          "mappingMode": "defineBelow",
-          "matchingColumns": [
-            "Name"
-          ]
-        },
+        "respondWith": "noData",
         "options": {
-          "cellFormat": "USER_ENTERED"
-        },
-        "operation": "appendOrUpdate",
-        "sheetName": {
-          "__rl": true,
-          "mode": "name",
-          "value": "Sheet1"
-        },
-        "documentId": {
-          "__rl": true,
-          "mode": "url",
-          "value": "={{ $('Set me up').item.json['Google Sheets URL'] }}"
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
         }
-      },
-      "typeVersion": 4.3
+      }
     },
     {
-      "id": "51f80b29-4b8c-4e2a-9da9-a7409763af0c",
-      "name": "Hidden message to Slack to add feature details",
-      "type": "n8n-nodes-base.httpRequest",
+      "id": "slack-ideas-to-google-sheets-reject",
+      "name": "Return the command error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
       "position": [
-        2000,
-        360
+        1320,
+        250
       ],
       "parameters": {
-        "url": "={{ $('Webhook').item.json.body.response_url }}",
-        "method": "POST",
-        "options": {},
-        "sendBody": true,
-        "bodyParameters": {
-          "parameters": [
-            {
-              "name": "text",
-              "value": "=Thanks for adding the idea `{{ $('Webhook').item.json[\"body\"][\"text\"] }}` <@{{$('Webhook').item.json[\"body\"][\"user_id\"]}}> :rocket: Please make sure to add some details and a hypothesis to it to make it easier for us to work with it.\n\n:point_right: <{{ $('Set me up').item.json[\"Google Sheets URL\"] }}|Add your details here>"
+        "respondWith": "json",
+        "responseBody": "={{ $json.reply }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "slack-ideas-to-google-sheets-read",
+      "name": "Read the configured ideas tab",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        50
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $(\"Set me up\").first().json.readUrl }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
             }
-          ]
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
         }
       },
-      "typeVersion": 3
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "slack-ideas-to-google-sheets-plan",
+      "name": "Find the exact idea Name",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        50
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function planIdeaWrite(status, data, request) {\n  const sheet = Array.isArray(data?.sheets) && data.sheets.length === 1 && data.sheets[0];\n  const grid = Array.isArray(sheet?.data) && sheet.data.length === 1 && sheet.data[0];\n  const sheetId = sheet?.properties?.sheetId;\n  if (\n    status !== 200 ||\n    data?.spreadsheetId !== request.spreadsheetId ||\n    sheet?.properties?.title !== request.sheetName ||\n    !Number.isSafeInteger(sheetId) ||\n    sheetId < 0 ||\n    !grid ||\n    (grid.startRow ?? 0) !== 0 ||\n    (grid.startColumn ?? 0) !== 0 ||\n    !Array.isArray(grid.rowData)\n  )\n    throw new Error(\"Could not read the configured ideas tab.\");\n\n  const cells = grid.rowData[0]?.values ?? [];\n  function findHeader(label) {\n    const indexes = cells.flatMap((cell, index) =>\n      cell?.userEnteredValue?.stringValue === label ? [index] : [],\n    );\n    if (indexes.length !== 1 || indexes[0] >= 26)\n      throw new Error(\"The first row must contain one Name and one Creator column in A:Z.\");\n    return indexes[0];\n  }\n  const nameIndex = findHeader(\"Name\");\n  const creatorIndex = findHeader(\"Creator\");\n  const matches = [];\n  for (let i = 1; i < grid.rowData.length; i++) {\n    if (grid.rowData[i]?.values?.[nameIndex]?.userEnteredValue?.stringValue === request.name)\n      matches.push(i + 1);\n  }\n  if (matches.length > 1)\n    throw new Error(\n      \"The idea Name matches more than one row. Resolve duplicate Names before trying again.\",\n    );\n  const col = (index) => String.fromCharCode(65 + index);\n  const settings = {\n    spreadsheetId: request.spreadsheetId,\n    sheetName: request.sheetName,\n    sheetId,\n    name: request.name,\n    creator: request.creator,\n    responseUrl: request.responseUrl,\n    nameIndex,\n    creatorIndex,\n  };\n  if (matches.length === 1) {\n    const row = matches[0];\n    const targets = [\n      [nameIndex, request.name],\n      [creatorIndex, request.creator],\n    ].map(([index, value]) => ({\n      range: request.rangeTab + \"!\" + col(index) + row,\n      majorDimension: \"ROWS\",\n      values: [[value]],\n    }));\n    return {\n      ...settings,\n      row,\n      append: false,\n      targets,\n      url: request.spreadsheetUrl + \"/values:batchUpdate\",\n      body: {\n        valueInputOption: \"RAW\",\n        includeValuesInResponse: true,\n        responseValueRenderOption: \"UNFORMATTED_VALUE\",\n        data: targets,\n      },\n    };\n  }\n\n  const start = Math.min(nameIndex, creatorIndex);\n  const end = Math.max(nameIndex, creatorIndex);\n  const range = request.rangeTab + \"!\" + col(start) + \"1:\" + col(end);\n  const values = Array.from({ length: end - start + 1 }, (_, i) => {\n    const index = start + i;\n    if (index === nameIndex) return request.name;\n    if (index === creatorIndex) return request.creator;\n    return null;\n  });\n  return {\n    ...settings,\n    append: true,\n    start,\n    end,\n    url:\n      request.spreadsheetUrl +\n      \"/values/\" +\n      encodeURIComponent(range) +\n      \":append?valueInputOption=RAW&insertDataOption=INSERT_ROWS&includeValuesInResponse=true&responseValueRenderOption=UNFORMATTED_VALUE\",\n    body: { majorDimension: \"ROWS\", values: [values] },\n  };\n}\nreturn { json: planIdeaWrite($json.statusCode, $json.body, $(\"Set me up\").first().json) };\n"
+      }
+    },
+    {
+      "id": "slack-ideas-to-google-sheets-save",
+      "name": "Save the idea to Google Sheets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        50
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "slack-ideas-to-google-sheets-reply",
+      "name": "Verify the saved idea and prepare the Slack reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        50
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function confirmIdeaWrite(status, body, plan) {\n  function parsedRange(range) {\n    if (typeof range !== \"string\") return undefined;\n    const delimiter = range.lastIndexOf(\"!\");\n    const tab = range.slice(0, delimiter);\n    const coords = /^([A-Z])([1-9]\\d*)(?::([A-Z])([1-9]\\d*))?$/.exec(range.slice(delimiter + 1));\n    if (\n      delimiter < 1 ||\n      !coords ||\n      (tab.startsWith(\"'\") ? tab.slice(1, -1).replaceAll(\"''\", \"'\") : tab) !== plan.sheetName\n    )\n      return undefined;\n    return {\n      start: coords[1].charCodeAt(0) - 65,\n      end: (coords[3] ?? coords[1]).charCodeAt(0) - 65,\n      row: Number(coords[2]),\n      lastRow: Number(coords[4] ?? coords[2]),\n    };\n  }\n  function receipt(result, first, last, row) {\n    const expected = parsedRange(result?.updatedRange);\n    const data = parsedRange(result?.updatedData?.range);\n    const values = result?.updatedData?.values;\n    if (\n      result?.updatedRows !== 1 ||\n      (result.spreadsheetId !== undefined && result.spreadsheetId !== plan.spreadsheetId) ||\n      !expected ||\n      !data ||\n      expected.start !== first ||\n      expected.end !== last ||\n      expected.row < 2 ||\n      expected.row !== expected.lastRow ||\n      (row > 1 && expected.row !== row) ||\n      data.start !== first ||\n      data.end !== last ||\n      data.row !== expected.row ||\n      data.lastRow !== expected.row ||\n      !Array.isArray(values) ||\n      values.length !== 1 ||\n      !Array.isArray(values[0])\n    )\n      return undefined;\n    return values[0];\n  }\n  let confirmed = false;\n  if (status === 200 && body?.spreadsheetId === plan.spreadsheetId) {\n    if (plan.append) {\n      const values = receipt(body.updates, plan.start, plan.end, 0);\n      confirmed =\n        values?.[plan.nameIndex - plan.start] === plan.name &&\n        values?.[plan.creatorIndex - plan.start] === plan.creator;\n    } else if (\n      body.totalUpdatedCells === 2 &&\n      Array.isArray(body.responses) &&\n      body.responses.length === 2\n    ) {\n      confirmed =\n        receipt(body.responses[0], plan.nameIndex, plan.nameIndex, plan.row)?.[0] === plan.name &&\n        receipt(body.responses[1], plan.creatorIndex, plan.creatorIndex, plan.row)?.[0] ===\n          plan.creator;\n    }\n  }\n  if (!confirmed)\n    throw new Error(\n      \"Google Sheets did not confirm this idea write. Inspect the configured tab before submitting again.\",\n    );\n  const link =\n    \"https://docs.google.com/spreadsheets/d/\" + plan.spreadsheetId + \"/edit#gid=\" + plan.sheetId;\n  return {\n    responseUrl: plan.responseUrl,\n    reply: {\n      response_type: \"ephemeral\",\n      text:\n        \"Thanks for sharing an idea. Add details and a hypothesis to help us evaluate it.\\n\\n:point_right: <\" +\n        link +\n        \"|Add your details here>\",\n      unfurl_links: false,\n      unfurl_media: false,\n    },\n  };\n}\nreturn {\n  json: confirmIdeaWrite($json.statusCode, $json.body, $(\"Find the exact idea Name\").first().json),\n};\n"
+      }
+    },
+    {
+      "id": "slack-ideas-to-google-sheets-send",
+      "name": "Reply to the Slack command",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        50
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.responseUrl }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.reply }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "slack-ideas-to-google-sheets-receipt",
+      "name": "Confirm the Slack callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        50
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "if (!Number.isInteger($json.statusCode) || $json.statusCode < 200 || $json.statusCode >= 300) {\n  throw Error(\n    \"Slack did not confirm the reply. Check the conversation and spreadsheet before retrying.\",\n  );\n}\nreturn { json: { delivered: true } };\n"
+      }
     }
   ],
-  "pinData": {},
   "connections": {
-    "Switch": {
+    "Webhook": {
       "main": [
         [
           {
-            "node": "Add to Google Sheets",
+            "node": "Read the original Slack form",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Webhook": {
+    "Read the original Slack form": {
+      "main": [
+        [
+          {
+            "node": "Compute the Slack signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute the Slack signature": {
       "main": [
         [
           {
@@ -264,18 +332,91 @@
       "main": [
         [
           {
-            "node": "Switch",
+            "node": "Is the Slack command verified?",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Add to Google Sheets": {
+    "Is the Slack command verified?": {
       "main": [
         [
           {
-            "node": "Hidden message to Slack to add feature details",
+            "node": "Acknowledge Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the command error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge Slack": {
+      "main": [
+        [
+          {
+            "node": "Read the configured ideas tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the configured ideas tab": {
+      "main": [
+        [
+          {
+            "node": "Find the exact idea Name",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the exact idea Name": {
+      "main": [
+        [
+          {
+            "node": "Save the idea to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the idea to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Verify the saved idea and prepare the Slack reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the saved idea and prepare the Slack reply": {
+      "main": [
+        [
+          {
+            "node": "Reply to the Slack command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply to the Slack command": {
+      "main": [
+        [
+          {
+            "node": "Confirm the Slack callback",
             "type": "main",
             "index": 0
           }
@@ -283,6 +424,13 @@
       ]
     }
   },
-  "name": "Save Slack Ideas to Google Sheets",
-  "active": false
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none"
+  },
+  "pinData": {}
 }
