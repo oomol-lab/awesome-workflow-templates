@@ -816,6 +816,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Generate Brand Scene and Thumbnail Images](workflows/generate-brand-scene-and-thumbnail-images/) - Turn a linked blog post and brand guidelines into four scene images and a thumbnail.
 - [Add Metadata to Private YouTube Videos](workflows/add-metadata-to-private-youtube-videos/) - Upload Drive videos privately and use captions to generate YouTube metadata.
 - [Publish Storyblok Stories by Prefix](workflows/publish-storyblok-stories-by-prefix/) - Publish up to 50 matching stories from one Storyblok space and report which story IDs were confirmed.
+- [Combine Two RSS Feeds](workflows/combine-two-rss-feeds/) - Read two RSS or Atom feeds in order and return their items in one array.
 
 ## Commerce
 
