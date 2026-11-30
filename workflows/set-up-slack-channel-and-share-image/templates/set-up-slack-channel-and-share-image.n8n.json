@@ -1,0 +1,655 @@
+{
+  "name": "Set Up a Slack Channel and Share an Image",
+  "nodes": [
+    {
+      "id": "set-up-slack-channel-and-share-image-manual",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-start",
+      "name": "Channel and image settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        230,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "channelName",
+              "name": "channelName",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "inviteUserId",
+              "name": "inviteUserId",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "uploadChannelId",
+              "name": "uploadChannelId",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "imageUrl",
+              "name": "imageUrl",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "fileName",
+              "name": "fileName",
+              "type": "string",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-prepare",
+      "name": "Validate channel and image settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function channelSettings(settings) {\n  const { channelName, inviteUserId, uploadChannelId, imageUrl, fileName } = settings;\n  if (typeof channelName !== \"string\" || !/^[a-z0-9_-]{1,80}$/.test(channelName)) {\n    throw Error(\"Enter a valid Slack channel name.\");\n  }\n  if (\n    typeof inviteUserId !== \"string\" ||\n    !/^[UW][A-Z0-9]{3,}$/.test(inviteUserId) ||\n    typeof uploadChannelId !== \"string\" ||\n    !/^[CG][A-Z0-9]{3,}$/.test(uploadChannelId)\n  ) {\n    throw Error(\"Enter the workspace member ID and the separate destination channel ID.\");\n  }\n  if (\n    typeof imageUrl !== \"string\" ||\n    !/^https:\\/\\/(?:[a-z0-9-]+\\.)+[a-z]{2,}(?:\\/[^\\s\\\\#]*)$/i.test(imageUrl) ||\n    typeof fileName !== \"string\" ||\n    !/^[a-z0-9_-][a-z0-9_.-]{0,110}\\.(?:png|jpe?g)$/i.test(fileName)\n  ) {\n    throw Error(\"Enter a direct public HTTPS image URL and a PNG or JPEG file name.\");\n  }\n  return {\n    createBody: { name: channelName, is_private: false },\n    inviteUserId,\n    uploadChannelId,\n    imageUrl,\n    fileName,\n  };\n}\nreturn { json: channelSettings($json) };\n"
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-create",
+      "name": "Create public channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        690,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/conversations.create",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.createBody }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-toInvite",
+      "name": "Check the new channel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackAccepted(result, action) {\n  if (result?.ok !== true) {\n    const slackError =\n      typeof result?.error === \"string\" && /^[a-z0-9_]{1,70}$/.test(result.error)\n        ? \" (\" + result.error + \")\"\n        : \"\";\n    throw Error(\"Slack did not confirm \" + action + slackError + \".\");\n  }\n}\nfunction inviteRequest(result, settings) {\n  slackAccepted(result, \"channel creation\");\n  const channel = result.channel;\n  if (\n    typeof channel?.id !== \"string\" ||\n    !/^C[A-Z0-9]{3,}$/.test(channel.id) ||\n    channel.name !== settings.createBody.name ||\n    channel.is_private !== false ||\n    channel.id === settings.uploadChannelId\n  ) {\n    throw Error(\n      \"Slack did not return the expected new public channel distinct from the file destination.\",\n    );\n  }\n  return { channelId: channel.id, body: { channel: channel.id, users: settings.inviteUserId } };\n}\nreturn { json: inviteRequest($json, $(\"Validate channel and image settings\").first().json) };\n"
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-invite",
+      "name": "Invite the member",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1150,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/conversations.invite",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-toWelcome",
+      "name": "Prepare the welcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackAccepted(result, action) {\n  if (result?.ok !== true) {\n    const slackError =\n      typeof result?.error === \"string\" && /^[a-z0-9_]{1,70}$/.test(result.error)\n        ? \" (\" + result.error + \")\"\n        : \"\";\n    throw Error(\"Slack did not confirm \" + action + slackError + \".\");\n  }\n}\nfunction welcomeRequest(result, channelId, imageUrl) {\n  slackAccepted(result, \"invitation\");\n  if (result.channel?.id !== channelId)\n    throw Error(\"Slack returned an invitation for another channel.\");\n  return {\n    body: {\n      channel: channelId,\n      text: \"Welcome to the channel!\",\n      attachments: [{ title: \"Logo\", image_url: imageUrl }],\n    },\n  };\n}\nreturn {\n  json: welcomeRequest(\n    $json,\n    $(\"Check the new channel\").first().json.channelId,\n    $(\"Validate channel and image settings\").first().json.imageUrl,\n  ),\n};\n"
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-welcome",
+      "name": "Post welcome to new channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1610,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-checkWelcome",
+      "name": "Check the welcome receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackAccepted(result, action) {\n  if (result?.ok !== true) {\n    const slackError =\n      typeof result?.error === \"string\" && /^[a-z0-9_]{1,70}$/.test(result.error)\n        ? \" (\" + result.error + \")\"\n        : \"\";\n    throw Error(\"Slack did not confirm \" + action + slackError + \".\");\n  }\n}\nfunction confirmWelcome(result, channelId, imageUrl) {\n  slackAccepted(result, \"welcome message\");\n  if (\n    result.channel !== channelId ||\n    typeof result.ts !== \"string\" ||\n    !/^\\d+\\.\\d+$/.test(result.ts)\n  ) {\n    throw Error(\"Slack did not return a welcome message receipt for the new channel.\");\n  }\n  return { imageUrl, messageTs: result.ts };\n}\nreturn {\n  json: confirmWelcome(\n    $json,\n    $(\"Check the new channel\").first().json.channelId,\n    $(\"Validate channel and image settings\").first().json.imageUrl,\n  ),\n};\n"
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-download",
+      "name": "Download the same image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        230,
+        220
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.imageUrl }}",
+        "authentication": "none",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "fullResponse": false,
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-measure",
+      "name": "Measure the image bytes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function fileMetadata(bytes, mediaType, fileName) {\n  if (bytes.length < 12 || bytes.length > 1024 * 1024) {\n    throw Error(\"Download an image between 12 bytes and 1 MiB.\");\n  }\n  const mime = String(mediaType ?? \"\")\n    .split(\";\")[0]\n    .trim()\n    .toLowerCase();\n  const png = [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte);\n  const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;\n  if (\n    !(png && mime === \"image/png\" && /\\.png$/i.test(fileName)) &&\n    !(jpeg && mime === \"image/jpeg\" && /\\.jpe?g$/i.test(fileName))\n  ) {\n    throw Error(\"Downloaded bytes, image type and file extension must match.\");\n  }\n  return { body: { filename: fileName, length: String(bytes.length) } };\n}\nreturn {\n  json: fileMetadata(\n    await helpers.getBinaryDataBuffer($itemIndex, \"data\"),\n    $binary.data.mimeType,\n    $(\"Validate channel and image settings\").first().json.fileName,\n  ),\n};\n"
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-reserve",
+      "name": "Allocate Slack file upload",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        690,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/files.getUploadURLExternal",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "filename",
+              "value": "={{ $json.body.filename }}"
+            },
+            {
+              "name": "length",
+              "value": "={{ $json.body.length }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-grant",
+      "name": "Check the file upload URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackAccepted(result, action) {\n  if (result?.ok !== true) {\n    const slackError =\n      typeof result?.error === \"string\" && /^[a-z0-9_]{1,70}$/.test(result.error)\n        ? \" (\" + result.error + \")\"\n        : \"\";\n    throw Error(\"Slack did not confirm \" + action + slackError + \".\");\n  }\n}\nfunction uploadGrant(result) {\n  slackAccepted(result, \"upload allocation\");\n  if (\n    typeof result.file_id !== \"string\" ||\n    !/^F[A-Z0-9]{3,}$/.test(result.file_id) ||\n    typeof result.upload_url !== \"string\" ||\n    !/^https:\\/\\/files\\.slack\\.com\\/upload\\/v1\\/[a-z0-9_%/-]+(?:\\?[^\\s\\\\#]*)?$/i.test(\n      result.upload_url,\n    )\n  ) {\n    throw Error(\"Slack did not return a supported file upload location and file ID.\");\n  }\n  return { uploadUrl: result.upload_url, fileId: result.file_id };\n}\nreturn { json: uploadGrant($json), binary: $(\"Download the same image\").first().binary };\n"
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-upload",
+      "name": "Send image bytes to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1150,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.uploadUrl }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/octet-stream"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-finalize",
+      "name": "Prepare file sharing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function completeRequest(statusCode, fileId, uploadChannelId, fileName) {\n  if (statusCode !== 200) throw Error(\"Slack did not confirm receiving the image bytes.\");\n  return { body: { files: [{ id: fileId, title: fileName }], channel_id: uploadChannelId } };\n}\nreturn {\n  json: completeRequest(\n    $json.statusCode,\n    $(\"Check the file upload URL\").first().json.fileId,\n    $(\"Validate channel and image settings\").first().json.uploadChannelId,\n    $(\"Validate channel and image settings\").first().json.fileName,\n  ),\n};\n"
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-share",
+      "name": "Share in separate channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1610,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/files.completeUploadExternal",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "set-up-slack-channel-and-share-image-confirm",
+      "name": "Confirm Slack delivery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackAccepted(result, action) {\n  if (result?.ok !== true) {\n    const slackError =\n      typeof result?.error === \"string\" && /^[a-z0-9_]{1,70}$/.test(result.error)\n        ? \" (\" + result.error + \")\"\n        : \"\";\n    throw Error(\"Slack did not confirm \" + action + slackError + \".\");\n  }\n}\nfunction finishedUpload(result, channelId, messageTs, fileId, uploadChannelId) {\n  slackAccepted(result, \"file sharing\");\n  if (!Array.isArray(result.files) || result.files.length !== 1 || result.files[0]?.id !== fileId) {\n    throw Error(\"Slack did not confirm sharing the allocated file.\");\n  }\n  return { channelId, messageTs, fileId, uploadChannelId };\n}\nreturn {\n  json: finishedUpload(\n    $json,\n    $(\"Check the new channel\").first().json.channelId,\n    $(\"Check the welcome receipt\").first().json.messageTs,\n    $(\"Check the file upload URL\").first().json.fileId,\n    $(\"Validate channel and image settings\").first().json.uploadChannelId,\n  ),\n};\n"
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Channel and image settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Channel and image settings": {
+      "main": [
+        [
+          {
+            "node": "Validate channel and image settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate channel and image settings": {
+      "main": [
+        [
+          {
+            "node": "Create public channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create public channel": {
+      "main": [
+        [
+          {
+            "node": "Check the new channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the new channel": {
+      "main": [
+        [
+          {
+            "node": "Invite the member",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invite the member": {
+      "main": [
+        [
+          {
+            "node": "Prepare the welcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the welcome": {
+      "main": [
+        [
+          {
+            "node": "Post welcome to new channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post welcome to new channel": {
+      "main": [
+        [
+          {
+            "node": "Check the welcome receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the welcome receipt": {
+      "main": [
+        [
+          {
+            "node": "Download the same image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download the same image": {
+      "main": [
+        [
+          {
+            "node": "Measure the image bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure the image bytes": {
+      "main": [
+        [
+          {
+            "node": "Allocate Slack file upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Allocate Slack file upload": {
+      "main": [
+        [
+          {
+            "node": "Check the file upload URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the file upload URL": {
+      "main": [
+        [
+          {
+            "node": "Send image bytes to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send image bytes to Slack": {
+      "main": [
+        [
+          {
+            "node": "Prepare file sharing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare file sharing": {
+      "main": [
+        [
+          {
+            "node": "Share in separate channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Share in separate channel": {
+      "main": [
+        [
+          {
+            "node": "Confirm Slack delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  }
+}

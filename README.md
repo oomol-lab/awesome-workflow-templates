@@ -1061,6 +1061,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Classify Telegram Text and Voice, and Describe Photos](workflows/classify-telegram-text-voice-and-photos/) - Label text and voice notes as tasks or other messages, describe photos, and reply to the authorized sender in Telegram.
 - [Send Facebook User Profile Changes to Mattermost](workflows/send-facebook-user-profile-changes-to-mattermost/) - Send configured Facebook User profile changes and their associated page IDs to one Mattermost channel.
 - [Send Matching RSS Posts to Telegram](workflows/send-rss-title-matches-to-telegram/) - Check a feed hourly and send new matching titles and links to the chosen Telegram chat.
+- [Set Up a Slack Channel and Share an Image](workflows/set-up-slack-channel-and-share-image/) - Create a public Slack channel, invite a member and post a welcome image. Upload that image to a separate channel.
 
 ## Customer Support
 
