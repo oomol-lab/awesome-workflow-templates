@@ -375,6 +375,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Insert a Line in Recent YouTube Video Descriptions](workflows/insert-a-line-in-youtube-video-descriptions/) - Insert a line between two markers in the latest three uploads on your YouTube channel.
 - [Update Your X Profile Banner from an Image](workflows/update-x-profile-banner-from-an-image/) - Download a PNG or JPEG and submit it as the profile banner for your connected X account.
 - [Welcome Captured Leads](workflows/welcome-captured-leads/) - Back up opted-in form leads to Google Sheets, create their FluentCRM contacts, and send a welcome email and WhatsApp template.
+- [Draft Social Content to Google Drive](workflows/draft-social-content-to-drive/) - Call this workflow to research a brief, draft for a selected social platform, and save the text and image for review.
 
 ## Support
 
