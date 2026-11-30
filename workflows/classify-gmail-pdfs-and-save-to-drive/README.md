@@ -13,27 +13,31 @@ Classify incoming PDF attachments and save matching originals to Google Drive.
 
 ## Setup
 
-Connect Gmail, Encodian, Gemini and Google Drive. Set the destination folder ID in **Choose the next attachment** and the document type in **Prepare PDF classification**. Configure Gmail file transit and replace the example hostname in **Verify complete attachment** with your transit hostname. Enable persistent State.
+Connect Gmail, Encodian, Gemini and Google Drive. Set the destination folder ID in **Choose the next attachment** and the document type in **Prepare PDF classification**. Configure Gmail file transit and set the HTTP capability host in **Verify complete attachment** to your transit hostname. Enable persistent State.
 
 ## Behavior
 
-The workflow checks Gmail every minute, examines each PDF attachment separately and uploads the original file when its extracted text matches the configured document type. Non-PDF attachments are skipped. PDF text must be extractable; scanned PDFs need OCR. Gemini classification can be wrong. Encodian receives PDF bytes, and Gemini receives the extracted text and filename. Restrict access to transit URLs, email data and execution history.
+The workflow checks Gmail every minute, examines each PDF attachment separately and uploads the original file when its extracted text matches the configured document type. Non-PDF attachments are skipped. PDF text must be extractable. Scanned PDFs need OCR. Gemini classification can be wrong. Encodian receives PDF bytes, and Gemini receives the extracted text and filename. Restrict access to transit URLs, email data and execution history.
 
 Open Flow processes at most 50 messages per poll and requires attachment bytes to fit its 1 MiB fetch and execution limits. An empty or failed text extraction or text longer than 15,800 characters stops the run. Earlier matching files may already have been uploaded.
 
-If an upload is uncertain, inspect Drive before retrying. In Open Flow enter `gmail-pdf:<message ID>:<attachment index>` and `confirmed` or `absent` in **Reserve matching PDF upload**, run **Retry a Gmail message** with the original message ID, then clear the recovery fields. Avoid overlapping runs; checkpoints are not atomic locks.
+If an upload is uncertain, inspect Drive before retrying. Enter `gmail-pdf:<message ID>:<attachment index>` and `confirmed` or `absent` in **Reserve matching PDF upload**, run **Retry a Gmail message** with the original message ID, and clear the recovery fields. Avoid overlapping runs because checkpoints are not atomic locks.
 
 <details>
 <summary>In n8n</summary>
 
-In n8n, connect Gmail, Gemini and Google Drive, select the destination folder in **Upload matching PDF**, and set the document type in **Configure PDF matching**. Select one Data Table with text columns `item_key` and `status` in all checkpoint nodes. Keep relay mode disabled; the direct path processes the attachment in n8n. Use one format at a time. n8n skips text over that limit. In n8n set the matching pending Data Table row to `done` if uploaded or delete it if absent, enable the authenticated **Resume email** webhook and POST the original `messageId`.
+Connect Gmail on **On email received** and **Retrieve resumed email**, Gemini on **Gemini chat model**, and Google Drive on **Upload matching PDF**. Set the destination folder on the upload node and the document type in **Configure PDF matching**. Select the same Data Table with string columns `item_key` and `status` on **Load upload state**, **Reserve PDF upload** and **Confirm PDF upload**.
+
+The Gmail trigger downloads the attachments, the built-in PDF extractor reads their text, and Gemini classifies each attachment. Non-PDFs and text over 15,800 characters are skipped. An empty or failed extraction stops the run. A positive match uploads the original attachment bytes to the configured Drive folder.
+
+For an uncertain upload, check Drive for that attachment. Set its pending row to `done` if the upload succeeded, or delete the pending row after confirming the file is absent. If you need to reprocess the message, enable **Resume email** with a Header Auth credential and POST `{"messageId":"<original Gmail message ID>"}` to its production URL. Keep reprocessing and polling from overlapping for the same message.
 
 </details>
 
 <details>
 <summary>Inspiration &amp; credits</summary>
 
-The source credits [David Sha](https://davidsha.me). Use official Gmail, Encodian, Gemini and Drive actions, preserve attachment identity, and stop on uncertain uploads.
+The source credits [David Sha](https://davidsha.me).
 
 Adapted from [Send specific PDF attachments from Gmail to Google Drive using OpenAI](https://github.com/Zie619/n8n-workflows/blob/ae8cf6dc5b873cbb4f74587aa9180ed3a9f70682/workflows/Code/1656_Code_Readpdf_Send_Triggered.json) in [Zie619/n8n-workflows](https://github.com/Zie619/n8n-workflows). Attribution: David Sha / Zie619.
 
