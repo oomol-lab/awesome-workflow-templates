@@ -1,0 +1,933 @@
+{
+  "name": "Audit Gmail Payment Rails in Sheets",
+  "nodes": [
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-start",
+      "name": "Run the rail audit manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-settings",
+      "name": "Set the audit date and target tab",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function auditSettings({ windowAfter, spreadsheetId, sheetName }) {\n  const parts = /^(\\d{4})\\/(\\d{2})\\/(\\d{2})$/.exec(windowAfter);\n  const date = parts ? Date.parse(parts.slice(1).join(\"-\") + \"T00:00:00Z\") : NaN;\n  if (\n    !Number.isFinite(date) ||\n    new Date(date).toISOString().slice(0, 10) !== parts.slice(1).join(\"-\")\n  ) {\n    throw Error(\"Enter a real Gmail search date in YYYY/MM/DD format.\");\n  }\n  if (\n    !/^[a-zA-Z0-9_-]{10,160}$/.test(spreadsheetId) ||\n    spreadsheetId.startsWith(\"YOUR_\") ||\n    typeof sheetName !== \"string\" ||\n    !sheetName.trim() ||\n    sheetName.length > 100 ||\n    /[\\x00-\\x1f\\x7f]/.test(sheetName)\n  ) {\n    throw Error(\"Enter the spreadsheet ID and the dedicated rail tab name.\");\n  }\n  const tab = \"'\" + sheetName.replaceAll(\"'\", \"''\") + \"'!\";\n  return { windowAfter, spreadsheetId, tab, sheetName, range: tab + \"A1:L\" };\n}\nconst settings = {\n  windowAfter: \"2025/08/01\",\n  spreadsheetId: \"YOUR_SPREADSHEET_ID\",\n  sheetName: \"rails\",\n};\nreturn [{ json: auditSettings(settings) }];\n"
+      },
+      "position": [
+        215,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-search-0",
+      "name": "Find PayPal messages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ 'after:'+$json.windowAfter+' '+\"(from:paypal.com OR from:paypal.nl OR from:service@paypal.nl) (betaling OR receipt OR ontvangstbewijs OR \\\"automatische betaling\\\" OR payment)\" }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "200"
+            },
+            {
+              "name": "includeSpamTrash",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body?.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.nextPageToken || ($response.body.messages?.length ?? 0) >= 200 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 200,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        430,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-search-1",
+      "name": "Find Apple messages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ 'after:'+$json.windowAfter+' '+\"(from:apple.com OR from:email.apple.com) (invoice OR factuur OR receipt OR Apple Pay)\" }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "200"
+            },
+            {
+              "name": "includeSpamTrash",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body?.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.nextPageToken || ($response.body.messages?.length ?? 0) >= 200 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 200,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        645,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-search-2",
+      "name": "Find Google Play messages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ 'after:'+$json.windowAfter+' '+\"(from:googleplay OR from:google.com OR subject:\\\"Google Play\\\") (subscription OR abonnement OR \\\"Google LLC\\\" OR receipt)\" }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "200"
+            },
+            {
+              "name": "includeSpamTrash",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body?.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.nextPageToken || ($response.body.messages?.length ?? 0) >= 200 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 200,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        860,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-search-3",
+      "name": "Find Google Pay messages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ 'after:'+$json.windowAfter+' '+\"(\\\"Google Pay\\\" OR GPay OR \\\"kaart toegevoegd\\\" OR \\\"card added\\\")\" }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "200"
+            },
+            {
+              "name": "includeSpamTrash",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body?.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.nextPageToken || ($response.body.messages?.length ?? 0) >= 200 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 200,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        1075,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-search-4",
+      "name": "Find Stripe/Paddle messages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ 'after:'+$json.windowAfter+' '+\"(from:stripe.com OR from:paddle.com OR from:lemonsqueezy.com) (receipt OR invoice OR payment)\" }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "200"
+            },
+            {
+              "name": "includeSpamTrash",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body?.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.nextPageToken || ($response.body.messages?.length ?? 0) >= 200 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 200,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        1290,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-search-5",
+      "name": "Find SEPA messages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ 'after:'+$json.windowAfter+' '+\"(incasso OR \\\"automatische incasso\\\" OR sepa OR machtiging OR \\\"direct debit\\\")\" }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "200"
+            },
+            {
+              "name": "includeSpamTrash",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body?.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.nextPageToken || ($response.body.messages?.length ?? 0) >= 200 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 200,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        1505,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-search-6",
+      "name": "Find Klarna messages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ 'after:'+$json.windowAfter+' '+\"(from:klarna OR from:afterpay) -unsubscribe -nieuwsbrief\" }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "200"
+            },
+            {
+              "name": "includeSpamTrash",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body?.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.nextPageToken || ($response.body.messages?.length ?? 0) >= 200 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 200,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        1720,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-all",
+      "name": "Wait for all Gmail searches",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 7
+      },
+      "position": [
+        1935,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-gather",
+      "name": "Collect the rail message IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function checkedMessageId(id) {\n  if (typeof id !== \"string\" || !/^[A-Za-z0-9_-]{1,128}$/.test(id))\n    throw Error(\"Gmail did not return a valid message ID.\");\n  return id;\n}\n\nconst selections = [];\nfor (const [rail, name] of [\n  [\"PayPal\", \"Find PayPal messages\"],\n  [\"Apple\", \"Find Apple messages\"],\n  [\"Google Play\", \"Find Google Play messages\"],\n  [\"Google Pay\", \"Find Google Pay messages\"],\n  [\"Stripe/Paddle\", \"Find Stripe/Paddle messages\"],\n  [\"SEPA\", \"Find SEPA messages\"],\n  [\"Klarna\", \"Find Klarna messages\"],\n]) {\n  const pages = $(name)\n    .all()\n    .map((item) => item.json);\n  const found = new Set(),\n    tokens = new Set();\n  for (const page of pages) {\n    if (page.messages !== undefined && !Array.isArray(page.messages))\n      throw Error(\"Gmail search results were invalid.\");\n    for (const row of page.messages ?? []) {\n      if (found.size === 200) break;\n      found.add(checkedMessageId(row.id));\n    }\n    if (found.size === 200) break;\n    if (page.nextPageToken && tokens.has(page.nextPageToken))\n      throw Error(\"Gmail pagination did not complete.\");\n    if (page.nextPageToken) tokens.add(page.nextPageToken);\n  }\n  if (!pages.length || (found.size < 200 && pages.at(-1)?.nextPageToken))\n    throw Error(\"Gmail pagination did not complete. No audit rows were written.\");\n  for (const id of found) selections.push({ json: { id, rail, hasRows: true } });\n}\nreturn selections.length ? selections : [{ json: { hasRows: false } }];\n"
+      },
+      "position": [
+        2150,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-found",
+      "name": "Are there audit rows?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.hasRows }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        2365,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-messages",
+      "name": "Read receipt metadata and snippets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://gmail.googleapis.com/gmail/v1/users/me/messages/\"+encodeURIComponent($json.id)+'?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,internalDate,snippet,payload(headers)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 12,
+              "batchInterval": 150
+            }
+          }
+        }
+      },
+      "position": [
+        2580,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-classify",
+      "name": "Extract the minimal evidence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function gmailMetadata(raw, id) {\n  if (raw?.id !== id) throw Error(\"Gmail returned metadata for a different message.\");\n  const headers = raw.payload?.headers ?? [];\n  const lookup = (name) =>\n    headers.find((header) => String(header.name).toLowerCase() === name)?.value ?? \"\";\n  return {\n    subject: lookup(\"subject\"),\n    sender: lookup(\"from\"),\n    snippet: raw.snippet ?? \"\",\n    internalDate: raw.internalDate,\n  };\n}\n\nfunction classifyRailMessage(message, rail, id) {\n  const subject = String(message.subject ?? \"\")\n    .replace(/\\s+/g, \" \")\n    .trim();\n  const snippet = String(message.snippet ?? \"\");\n  const blob = (subject + \" \" + snippet)\n    .replace(/&nbsp;|&#160;/gi, \" \")\n    .replace(/&euro;|&#8364;/gi, \"€\");\n  const merchant = subject\n    .replace(/https?:\\/\\/\\S+/g, \"[link]\")\n    .replace(/\\b[^\\s<>@]+@[^\\s<>@]+\\.[a-z]{2,}\\b/gi, \"[email]\")\n    .replace(/\\b[A-Z]{2}[0-9]{2}[A-Z0-9]{12,30}\\b/g, \"[account]\")\n    .replace(/\\b\\d(?:[ -]?\\d){7,}\\b/g, \"[number]\")\n    .slice(0, 120);\n  const domain =\n    /@([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+)(?=[>\\s]|$)/\n      .exec(message.sender ?? \"\")?.[1]\n      ?.toLowerCase() ?? \"\";\n  const last4 =\n    /(?:ending in|eindigend op|card ending|xxxx|••••)\\s*(\\d{4})(?!\\d)/i.exec(blob)?.[1] ?? \"\";\n  const internal = String(message.internalDate ?? \"\");\n  const millis = /^\\d{1,15}$/.test(internal) ? Number(internal) : NaN;\n  const received = Number.isFinite(millis) && millis > 0 ? new Date(millis).toISOString() : \"\";\n  const group = String.raw`(?:\\d{1,3}(?:[.,\\u00a0 ]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)`;\n  const optionalSign = String.raw`(?:[+−-]\\s*)?`;\n  const money = new RegExp(\n    String.raw`(?:${optionalSign}[€$]\\s*${optionalSign}${group}(?:\\s*(?:EUR|USD)\\b)?|${optionalSign}\\b(?:EUR|USD)\\s*${optionalSign}${group}|${optionalSign}${group}\\s*(?:EUR|USD)\\b)(?!\\d|[.,]\\d)`,\n    \"gi\",\n  );\n  const amounts = new Map();\n  for (const match of blob.matchAll(money)) {\n    const token = match[0].trim();\n    const iso = token.includes(\"€\") || /EUR/i.test(token) ? \"EUR\" : /USD/i.test(token) ? \"USD\" : \"\";\n    const numeric = /\\d[\\d.,\\u00a0 ]*/.exec(token);\n    if (!numeric) continue;\n    const signs = token.slice(0, numeric.index).match(/[+−-]/g) ?? [];\n    const value = (signs.length === 1 ? signs[0] : \"\") + numeric[0].trim();\n    if (signs.length > 1) {\n      amounts.set(\"ambiguous-sign\", { token, value: \"\", currency: \"\" });\n      continue;\n    }\n    const key = value.replaceAll(\"\\u00a0\", \" \") + \":\" + iso;\n    if (!amounts.has(key)) amounts.set(key, { token, value, currency: iso });\n  }\n  const added = /card added|kaart toegevoegd/i.exec(blob)?.[0];\n  const onboarding =\n    rail === \"Stripe/Paddle\" ? /onboard(?:ing)?|connect your|payout/i.exec(blob)?.[0] : undefined;\n  const payment = amounts.size === 1 && !added && !onboarding ? [...amounts.values()][0] : null;\n  const note = added\n    ? \"Card added / kaart toegevoegd is not a charge\"\n    : onboarding\n      ? \"Possible seller onboarding or payout, not spend\"\n      : amounts.size > 1\n        ? \"More than one amount appears in the message\"\n        : amounts.has(\"ambiguous-sign\")\n          ? \"Amount sign is ambiguous\"\n          : payment && !payment.currency\n            ? \"Dollar currency not stated\"\n            : \"\";\n  const proof = [payment?.token ?? added ?? onboarding ?? \"\", last4 ? \"ending \" + last4 : \"\"]\n    .filter(Boolean)\n    .join(\" | \");\n  return [\n    rail + \":\" + id,\n    id,\n    rail,\n    merchant,\n    payment?.value ?? \"\",\n    payment?.currency ?? \"\",\n    received,\n    last4,\n    payment?.currency ? \"VERIFIED\" : \"UNCERTAIN\",\n    note,\n    domain,\n    proof,\n  ];\n}\n\nconst refs = $(\"Collect the rail message IDs\").all();\nconst inbox = $input.all();\nif (inbox.length !== refs.length) throw Error(\"Gmail did not return every selected message.\");\nconst seen = new Set();\nconst rows = inbox.map((item) => {\n  const index = item.pairedItem?.item;\n  if (!Number.isInteger(index) || seen.has(index) || !refs[index])\n    throw Error(\"Gmail metadata lost its message association.\");\n  seen.add(index);\n  const { rail, id } = refs[index].json;\n  return classifyRailMessage(gmailMetadata(item.json, id), rail, id);\n});\nreturn [{ json: { rows } }];\n"
+      },
+      "position": [
+        2795,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-read",
+      "name": "Read the existing rail keys",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\"+encodeURIComponent($('Set the audit date and target tab').first().json.spreadsheetId)+\"/values/\"+encodeURIComponent($('Set the audit date and target tab').first().json.range)+\"?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        3010,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-plan",
+      "name": "Plan updates or new rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function railHeaders() {\n  return [\n    \"record_key\",\n    \"gmail_message_id\",\n    \"rail\",\n    \"merchant\",\n    \"amount\",\n    \"currency\",\n    \"message_date\",\n    \"last4\",\n    \"evidence\",\n    \"note\",\n    \"sender_domain\",\n    \"evidence_excerpt\",\n  ];\n}\n\nfunction mergeRailRows(existing, rows, config, headers) {\n  if (!Array.isArray(existing) || headers.some((key, i) => existing[0]?.[i] !== key)) {\n    throw Error(\"The destination tab needs the documented headings in A1:L1.\");\n  }\n  const occupied = new Map();\n  for (const [index, cells] of existing.slice(1).entries()) {\n    if (!cells.some((value) => value !== null && value !== undefined && value !== \"\")) continue;\n    const key = cells[0];\n    if (typeof key !== \"string\" || !key || occupied.has(key))\n      throw Error(\"A populated rail row has a missing or duplicate record key.\");\n    occupied.set(key, index + 2);\n  }\n  let next = existing.length + 1;\n  const data = rows.map((values) => {\n    const row = occupied.get(values[0]) ?? next++;\n    return { range: config.tab + \"A\" + row + \":L\" + row, majorDimension: \"ROWS\", values: [values] };\n  });\n  return data;\n}\n\nconst data = mergeRailRows(\n  $input.first().json.values,\n  $(\"Extract the minimal evidence\").first().json.rows,\n  $(\"Set the audit date and target tab\").first().json,\n  railHeaders(),\n);\nreturn [{ json: { data } }];\n"
+      },
+      "position": [
+        3225,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-write",
+      "name": "Upsert the rail evidence",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\"+encodeURIComponent($('Set the audit date and target tab').first().json.spreadsheetId)+\"/values:batchUpdate\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ {valueInputOption:\"RAW\",data:$json.data} }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        3440,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-confirm",
+      "name": "Check the Sheets receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function checkRailWrite(result, items, config) {\n  const location = (range) => {\n    const bang = range.lastIndexOf(\"!\");\n    if (bang < 0) return \"\";\n    const tab = range.slice(0, bang);\n    return (tab.startsWith(\"'\") ? tab.slice(1, -1).replaceAll(\"''\", \"'\") : tab) + range.slice(bang);\n  };\n  if (\n    result?.spreadsheetId !== config.spreadsheetId ||\n    result.totalUpdatedRows !== items.length ||\n    !Array.isArray(result.responses) ||\n    result.responses.length !== items.length ||\n    result.responses.some(\n      (receipt, i) =>\n        receipt.updatedRows !== 1 ||\n        typeof receipt.updatedRange !== \"string\" ||\n        location(receipt.updatedRange) !== location(items[i].range),\n    )\n  ) {\n    throw Error(\n      \"Sheets did not confirm the intended writes. Inspect the rail tab before rerunning.\",\n    );\n  }\n  return { rowsWritten: items.length };\n}\nreturn [\n  {\n    json: checkRailWrite(\n      $input.first().json,\n      $(\"Plan updates or new rows\").first().json.data,\n      $(\"Set the audit date and target tab\").first().json,\n    ),\n  },\n];\n"
+      },
+      "position": [
+        3655,
+        240
+      ]
+    },
+    {
+      "id": "audit-gmail-payment-rails-in-sheets-empty",
+      "name": "Return an empty audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { rowsWritten: 0 } }];\n"
+      },
+      "position": [
+        3870,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Run the rail audit manually": {
+      "main": [
+        [
+          {
+            "node": "Set the audit date and target tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the audit date and target tab": {
+      "main": [
+        [
+          {
+            "node": "Find PayPal messages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find Apple messages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find Google Play messages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find Google Pay messages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find Stripe/Paddle messages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find SEPA messages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find Klarna messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find PayPal messages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all Gmail searches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Apple messages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all Gmail searches",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Find Google Play messages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all Gmail searches",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Find Google Pay messages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all Gmail searches",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Find Stripe/Paddle messages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all Gmail searches",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Find SEPA messages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all Gmail searches",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Find Klarna messages": {
+      "main": [
+        [
+          {
+            "node": "Wait for all Gmail searches",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Wait for all Gmail searches": {
+      "main": [
+        [
+          {
+            "node": "Collect the rail message IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect the rail message IDs": {
+      "main": [
+        [
+          {
+            "node": "Are there audit rows?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are there audit rows?": {
+      "main": [
+        [
+          {
+            "node": "Read receipt metadata and snippets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return an empty audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read receipt metadata and snippets": {
+      "main": [
+        [
+          {
+            "node": "Extract the minimal evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract the minimal evidence": {
+      "main": [
+        [
+          {
+            "node": "Read the existing rail keys",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the existing rail keys": {
+      "main": [
+        [
+          {
+            "node": "Plan updates or new rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan updates or new rows": {
+      "main": [
+        [
+          {
+            "node": "Upsert the rail evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert the rail evidence": {
+      "main": [
+        [
+          {
+            "node": "Check the Sheets receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}
