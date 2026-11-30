@@ -387,6 +387,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Sync Jotform Webinar Registrations to KlickTipp](workflows/sync-jotform-webinar-registrations-to-klicktipp/) - Subscribe webinar registrants in KlickTipp and apply tags for their webinar, start time and reminder interval.
 - [Add Google Sheets Emails to Mailchimp](workflows/add-sheet-emails-to-mailchimp/) - Read a Google Sheets range every two seconds and add its opted-in email addresses to one Mailchimp audience.
 - [Sync Smartlead Campaign Analytics to Google Sheets](workflows/sync-smartlead-campaign-analytics-to-sheets/) - Refresh Smartlead campaign activity, match HubSpot companies and update campaign metrics in Google Sheets.
+- [Send Illustrated Fact Newsletters](workflows/send-illustrated-fact-newsletters/) - Send a fresh illustrated fact to eligible Airtable subscribers and record confirmed Gmail deliveries.
 
 ## Support
 
