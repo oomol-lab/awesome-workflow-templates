@@ -821,6 +821,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Publish Storyblok Stories by Prefix](workflows/publish-storyblok-stories-by-prefix/) - Publish up to 50 matching stories from one Storyblok space and report which story IDs were confirmed.
 - [Combine Two RSS Feeds](workflows/combine-two-rss-feeds/) - Read two RSS or Atom feeds in order and return their items in one array.
 - [Read an RSS or Atom Feed](workflows/read-one-rss-feed/) - Run the workflow manually to read one feed and return its entries in feed order.
+- [Publish a Ghost Post from HTML](workflows/publish-ghost-post-from-html/) - Create a Ghost draft from your HTML, publish that same post and read back its rendered body.
 
 ## Commerce
 

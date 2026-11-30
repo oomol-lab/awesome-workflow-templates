@@ -1,0 +1,185 @@
+{
+  "kind": "open-flow-workflow",
+  "version": 1,
+  "name": "Publish a Ghost Post from HTML",
+  "content": {
+    "modelVersion": 16,
+    "document": {
+      "bindings": {},
+      "graph": {
+        "nodes": {
+          "n_12484d9d85c551db": {
+            "name": "Run manually",
+            "kind": "start",
+            "inputDefs": []
+          },
+          "n_a5f1f8945f72b029": {
+            "inputs": {
+              "adminUrl": {
+                "kind": "value",
+                "value": "https://your-site.ghost.io"
+              },
+              "title": {
+                "kind": "value",
+                "value": "Running ghost with n8n!"
+              },
+              "html": {
+                "kind": "value",
+                "value": "<p>In this article, you will learn how to automate your Ghost site with n8n!</p>"
+              },
+              "adminKey": {
+                "kind": "unset"
+              }
+            },
+            "name": "Create and publish the Ghost post",
+            "kind": "task",
+            "task": {
+              "inputs": [
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "adminUrl"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "title"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "html"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "adminKey"
+                }
+              ],
+              "outputs": [
+                {
+                  "jsonSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "title",
+                      "html",
+                      "status"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "html": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "const": "published"
+                      }
+                    }
+                  },
+                  "nullable": false,
+                  "handle": "post"
+                }
+              ],
+              "name": "Create and publish the Ghost post",
+              "moduleId": "n_64c46ab8435a81dc",
+              "capabilities": [
+                {
+                  "kind": "http",
+                  "hosts": [
+                    "*.ghost.io"
+                  ]
+                }
+              ]
+            }
+          },
+          "n_e5556d49963d6b0b": {
+            "name": "Return the published post",
+            "kind": "outputs",
+            "outputDefs": [
+              {
+                "jsonSchema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "title",
+                    "html",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "html": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "const": "published"
+                    }
+                  }
+                },
+                "nullable": false,
+                "handle": "post"
+              }
+            ],
+            "outputMappings": {
+              "post": {
+                "kind": "sources",
+                "sources": [
+                  {
+                    "kind": "node",
+                    "nodeId": "n_a5f1f8945f72b029",
+                    "output": "post"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "edges": [
+          {
+            "source": "n_12484d9d85c551db",
+            "target": "n_a5f1f8945f72b029"
+          },
+          {
+            "source": "n_a5f1f8945f72b029",
+            "target": "n_e5556d49963d6b0b"
+          }
+        ]
+      }
+    },
+    "modules": {
+      "n_64c46ab8435a81dc": {
+        "name": "Create and publish the Ghost post",
+        "imports": [],
+        "source": "import { createHmac } from \"node:crypto\";\nimport { Buffer } from \"node:buffer\";\nimport { URL } from \"node:url\";\n\nasync function publishGhostPost(\n  { adminUrl, title, html, adminKey },\n  { URL, Buffer, createHmac, send },\n) {\n  let base;\n  try {\n    base = new URL(adminUrl);\n  } catch {\n    throw new Error(\"Enter the HTTPS Ghost Admin site URL.\");\n  }\n  if (\n    base.protocol !== \"https:\" ||\n    base.username ||\n    base.password ||\n    base.search ||\n    base.hash ||\n    /\\/ghost\\/api\\/admin(?:\\/|$)/i.test(base.pathname)\n  ) {\n    throw new Error(\"Use the HTTPS Ghost Admin site URL without credentials, query or API path.\");\n  }\n  if (typeof title !== \"string\" || !title.trim() || typeof html !== \"string\" || !html.trim()) {\n    throw new Error(\"Provide both the post title and HTML.\");\n  }\n  const key =\n    typeof adminKey === \"string\" && /^([a-f0-9]{24}):([a-f0-9]{64})$/i.exec(adminKey.trim());\n  if (!key) throw new Error(\"Bind the Ghost custom integration Admin API key.\");\n\n  const api = base.origin + base.pathname.replace(/\\/+$/, \"\") + \"/ghost/api/admin/posts/\";\n  let id;\n  async function request(stage, method, suffix, body) {\n    const issue = Math.floor(Date.now() / 1000);\n    const base64url = (base64) =>\n      base64.replaceAll(\"+\", \"-\").replaceAll(\"/\", \"_\").replace(/=+$/, \"\");\n    const encode = (value) =>\n      base64url(Buffer.from(JSON.stringify(value), \"utf8\").toString(\"base64\"));\n    const unsigned =\n      encode({ alg: \"HS256\", typ: \"JWT\", kid: key[1] }) +\n      \".\" +\n      encode({ iat: issue, exp: issue + 120, aud: \"/admin/\" });\n    const signature = createHmac(\"sha256\", Buffer.from(key[2], \"hex\"))\n      .update(unsigned)\n      .digest(\"base64\");\n    const token = unsigned + \".\" + base64url(signature);\n    let response;\n    try {\n      response = await send(api + suffix, {\n        method,\n        headers: {\n          authorization: \"Ghost \" + token,\n          \"accept-version\": \"v5.0\",\n          accept: \"application/json\",\n          ...(body ? { \"content-type\": \"application/json\" } : {}),\n        },\n        ...(body ? { body: JSON.stringify({ posts: [body] }) } : {}),\n      });\n    } catch {\n      throw new Error(stage + \" response could not be read.\" + (id ? \" Post ID: \" + id + \".\" : \"\"));\n    }\n    if (response.status < 200 || response.status >= 300) {\n      throw new Error(\n        stage + \" returned HTTP \" + response.status + \".\" + (id ? \" Post ID: \" + id + \".\" : \"\"),\n      );\n    }\n    let data;\n    try {\n      data = await response.json();\n    } catch {\n      throw new Error(stage + \" returned unreadable JSON.\" + (id ? \" Post ID: \" + id + \".\" : \"\"));\n    }\n    const list = data?.posts;\n    const post = Array.isArray(list) && list.length === 1 && list[0];\n    if (\n      !post ||\n      typeof post.id !== \"string\" ||\n      !/^[a-f0-9]{24}$/i.test(post.id) ||\n      (id && post.id !== id)\n    ) {\n      throw new Error(\n        stage + \" did not confirm the expected post.\" + (id ? \" Post ID: \" + id + \".\" : \"\"),\n      );\n    }\n    return post;\n  }\n\n  const created = await request(\"Draft creation\", \"POST\", \"?source=html\", {\n    title,\n    html,\n    status: \"draft\",\n  });\n  id = created.id;\n  if (\n    created.status !== \"draft\" ||\n    typeof created.title !== \"string\" ||\n    !created.title.trim() ||\n    typeof created.updated_at !== \"string\" ||\n    !created.updated_at\n  ) {\n    throw new Error(\"Ghost did not confirm a draft version. Post ID: \" + id + \".\");\n  }\n  const draft = await request(\"Draft read\", \"GET\", id + \"/?formats=html\");\n  if (\n    draft.status !== \"draft\" ||\n    draft.title !== created.title ||\n    draft.updated_at !== created.updated_at ||\n    typeof draft.html !== \"string\" ||\n    !draft.html.trim()\n  ) {\n    throw new Error(\n      \"The created draft changed or its rendered HTML was unavailable. Post ID: \" + id + \".\",\n    );\n  }\n  const publication = await request(\"Publication\", \"PUT\", id + \"/\", {\n    status: \"published\",\n    updated_at: draft.updated_at,\n  });\n  if (publication.status !== \"published\") {\n    throw new Error(\"Ghost did not confirm publication. Post ID: \" + id + \".\");\n  }\n  const post = await request(\"Published post read\", \"GET\", id + \"/?formats=html\");\n  if (post.status !== \"published\" || post.title !== draft.title || post.html !== draft.html) {\n    throw new Error(\n      \"Published post read did not confirm the title, HTML and status. Post ID: \" + id + \".\",\n    );\n  }\n  return { id, title: post.title, html: post.html, status: post.status };\n}\n\nexport default async (input, context) => ({\n  post: await publishGhostPost(input, {\n    URL,\n    Buffer,\n    createHmac,\n    send: (url, options) => context.fetch(url, options),\n  }),\n});\n"
+      }
+    },
+    "features": []
+  },
+  "presentation": {
+    "designer": {
+      "version": 1,
+      "flow": {
+        "direction": "vertical"
+      }
+    }
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "name": "Publish a Ghost Post from HTML",
+  "nodes": [
+    {
+      "id": "publish-ghost-post-from-html-start",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "publish-ghost-post-from-html-publish",
+      "name": "Create and publish the Ghost post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        290,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const settings = {\n  adminUrl: \"https://your-site.ghost.io\",\n  title: \"Running ghost with n8n!\",\n  html: \"<p>In this article, you will learn how to automate your Ghost site with n8n!</p>\",\n};\nconst { createHmac } = require(\"crypto\");\nconst { URL } = require(\"url\");\nconst https = require(\"https\");\n\nasync function publishGhostPost(\n  { adminUrl, title, html, adminKey },\n  { URL, Buffer, createHmac, send },\n) {\n  let base;\n  try {\n    base = new URL(adminUrl);\n  } catch {\n    throw new Error(\"Enter the HTTPS Ghost Admin site URL.\");\n  }\n  if (\n    base.protocol !== \"https:\" ||\n    base.username ||\n    base.password ||\n    base.search ||\n    base.hash ||\n    /\\/ghost\\/api\\/admin(?:\\/|$)/i.test(base.pathname)\n  ) {\n    throw new Error(\"Use the HTTPS Ghost Admin site URL without credentials, query or API path.\");\n  }\n  if (typeof title !== \"string\" || !title.trim() || typeof html !== \"string\" || !html.trim()) {\n    throw new Error(\"Provide both the post title and HTML.\");\n  }\n  const key =\n    typeof adminKey === \"string\" && /^([a-f0-9]{24}):([a-f0-9]{64})$/i.exec(adminKey.trim());\n  if (!key) throw new Error(\"Bind the Ghost custom integration Admin API key.\");\n\n  const api = base.origin + base.pathname.replace(/\\/+$/, \"\") + \"/ghost/api/admin/posts/\";\n  let id;\n  async function request(stage, method, suffix, body) {\n    const issue = Math.floor(Date.now() / 1000);\n    const base64url = (base64) =>\n      base64.replaceAll(\"+\", \"-\").replaceAll(\"/\", \"_\").replace(/=+$/, \"\");\n    const encode = (value) =>\n      base64url(Buffer.from(JSON.stringify(value), \"utf8\").toString(\"base64\"));\n    const unsigned =\n      encode({ alg: \"HS256\", typ: \"JWT\", kid: key[1] }) +\n      \".\" +\n      encode({ iat: issue, exp: issue + 120, aud: \"/admin/\" });\n    const signature = createHmac(\"sha256\", Buffer.from(key[2], \"hex\"))\n      .update(unsigned)\n      .digest(\"base64\");\n    const token = unsigned + \".\" + base64url(signature);\n    let response;\n    try {\n      response = await send(api + suffix, {\n        method,\n        headers: {\n          authorization: \"Ghost \" + token,\n          \"accept-version\": \"v5.0\",\n          accept: \"application/json\",\n          ...(body ? { \"content-type\": \"application/json\" } : {}),\n        },\n        ...(body ? { body: JSON.stringify({ posts: [body] }) } : {}),\n      });\n    } catch {\n      throw new Error(stage + \" response could not be read.\" + (id ? \" Post ID: \" + id + \".\" : \"\"));\n    }\n    if (response.status < 200 || response.status >= 300) {\n      throw new Error(\n        stage + \" returned HTTP \" + response.status + \".\" + (id ? \" Post ID: \" + id + \".\" : \"\"),\n      );\n    }\n    let data;\n    try {\n      data = await response.json();\n    } catch {\n      throw new Error(stage + \" returned unreadable JSON.\" + (id ? \" Post ID: \" + id + \".\" : \"\"));\n    }\n    const list = data?.posts;\n    const post = Array.isArray(list) && list.length === 1 && list[0];\n    if (\n      !post ||\n      typeof post.id !== \"string\" ||\n      !/^[a-f0-9]{24}$/i.test(post.id) ||\n      (id && post.id !== id)\n    ) {\n      throw new Error(\n        stage + \" did not confirm the expected post.\" + (id ? \" Post ID: \" + id + \".\" : \"\"),\n      );\n    }\n    return post;\n  }\n\n  const created = await request(\"Draft creation\", \"POST\", \"?source=html\", {\n    title,\n    html,\n    status: \"draft\",\n  });\n  id = created.id;\n  if (\n    created.status !== \"draft\" ||\n    typeof created.title !== \"string\" ||\n    !created.title.trim() ||\n    typeof created.updated_at !== \"string\" ||\n    !created.updated_at\n  ) {\n    throw new Error(\"Ghost did not confirm a draft version. Post ID: \" + id + \".\");\n  }\n  const draft = await request(\"Draft read\", \"GET\", id + \"/?formats=html\");\n  if (\n    draft.status !== \"draft\" ||\n    draft.title !== created.title ||\n    draft.updated_at !== created.updated_at ||\n    typeof draft.html !== \"string\" ||\n    !draft.html.trim()\n  ) {\n    throw new Error(\n      \"The created draft changed or its rendered HTML was unavailable. Post ID: \" + id + \".\",\n    );\n  }\n  const publication = await request(\"Publication\", \"PUT\", id + \"/\", {\n    status: \"published\",\n    updated_at: draft.updated_at,\n  });\n  if (publication.status !== \"published\") {\n    throw new Error(\"Ghost did not confirm publication. Post ID: \" + id + \".\");\n  }\n  const post = await request(\"Published post read\", \"GET\", id + \"/?formats=html\");\n  if (post.status !== \"published\" || post.title !== draft.title || post.html !== draft.html) {\n    throw new Error(\n      \"Published post read did not confirm the title, HTML and status. Post ID: \" + id + \".\",\n    );\n  }\n  return { id, title: post.title, html: post.html, status: post.status };\n}\n\nfunction ghostHttps(https, Buffer) {\n  return (url, options) =>\n    new Promise((resolve, reject) => {\n      const request = https.request(url, options, (response) => {\n        const chunks = [];\n        let size = 0;\n        response.on(\"data\", (chunk) => {\n          size += chunk.length;\n          if (size > 1024 * 1024) {\n            request.destroy(new Error(\"Ghost response exceeded 1 MiB.\"));\n            return;\n          }\n          chunks.push(chunk);\n        });\n        response.on(\"end\", () =>\n          resolve({\n            status: response.statusCode,\n            json: () => JSON.parse(Buffer.concat(chunks).toString(\"utf8\")),\n          }),\n        );\n        response.on(\"error\", reject);\n      });\n      request.on(\"error\", reject);\n      request.setTimeout(25_000, () => request.destroy(new Error(\"Ghost request timed out.\")));\n      request.end(options.body);\n    });\n}\n\nconst post = await publishGhostPost(\n  { ...settings, adminKey: $env.GHOST_ADMIN_KEY },\n  { URL, Buffer, createHmac, send: ghostHttps(https, Buffer) },\n);\nreturn [{ json: post }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Create and publish the Ghost post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
