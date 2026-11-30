@@ -1,0 +1,97 @@
+{
+  "name": "Validate Bearer Webhook Requests",
+  "active": false,
+  "nodes": [
+    {
+      "id": "validate-bearer-webhook-requests-hook",
+      "name": "Receive the secure request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "secure-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "validate-bearer-webhook-requests-validate",
+      "name": "Verify the token and required fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const { createHash, timingSafeEqual } = require(\"crypto\");\nconst tokenSha256 = \"\";\nconst requiredFields = [\"message\"];\n\nfunction checkFields(body, requiredFields, contentType) {\n  const isJson = /^application\\/(?:json|[a-z0-9.+-]+\\+json)(?:\\s*;|$)/i.test(contentType ?? \"\");\n  if (\n    isJson &&\n    body &&\n    typeof body === \"object\" &&\n    !Array.isArray(body) &&\n    requiredFields.every((field) => Object.hasOwn(body, field))\n  ) {\n    return { status: 200, body: { message: \"Success! Workflow completed.\" } };\n  }\n  return {\n    status: 400,\n    body: {\n      code: 400,\n      message: \"Bad Request: Missing required fields\",\n      hint: \"Make sure all required fields are included in the request body.\",\n    },\n  };\n}\nconst { headers, body } = $json;\nif (!/^[a-f0-9]{64}$/i.test(tokenSha256)) {\n  return {\n    json: {\n      status: 503,\n      body: { code: 503, message: \"Webhook authentication is not configured.\" },\n    },\n  };\n}\nconst credential = /^Bearer[ ]+(\\S+)[ ]*$/i.exec(headers?.authorization ?? \"\")?.[1];\nif (\n  !credential ||\n  !timingSafeEqual(\n    createHash(\"sha256\").update(credential).digest(),\n    Buffer.from(tokenSha256, \"hex\"),\n  )\n) {\n  return {\n    json: {\n      status: 401,\n      body: {\n        code: 401,\n        message: \"Unauthorized: Missing or invalid authorization token.\",\n        hint: \"Ensure the request includes a valid 'Authorization' header (e.g., 'Bearer YOUR_SECRET_TOKEN').\",\n      },\n    },\n  };\n}\nreturn { json: checkFields(body, requiredFields, headers?.[\"content-type\"]) };\n"
+      }
+    },
+    {
+      "id": "validate-bearer-webhook-requests-reply",
+      "name": "Return the JSON response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Receive the secure request": {
+      "main": [
+        [
+          {
+            "node": "Verify the token and required fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the token and required fields": {
+      "main": [
+        [
+          {
+            "node": "Return the JSON response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}
