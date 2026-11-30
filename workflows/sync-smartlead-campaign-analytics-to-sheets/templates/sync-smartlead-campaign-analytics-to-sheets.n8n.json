@@ -1,0 +1,929 @@
+{
+  "name": "Sync Smartlead Campaign Analytics to Google Sheets",
+  "nodes": [
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-manual",
+      "name": "Test campaign sync",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -100
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-schedule",
+      "name": "Refresh daily at midnight",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        100
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 0,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-list",
+      "name": "List Smartlead campaigns",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "https://server.smartlead.ai/api/v1/campaigns/",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-prepare",
+      "name": "Validate campaigns",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const step = \"prepare\";\nconst names = {\n  manual: \"Test campaign sync\",\n  schedule: \"Refresh daily at midnight\",\n  list: \"List Smartlead campaigns\",\n  prepare: \"Validate campaigns\",\n  hasCampaigns: \"Campaigns available?\",\n  export: \"Export campaign leads\",\n  parse: \"Link CSV leads to campaigns\",\n  imports: \"Upsert campaigns and activity\",\n  stale: \"Find stale HubSpot activity\",\n  hasActivities: \"Activities available?\",\n  loop: \"Check one lead at a time\",\n  contact: \"Look up exact HubSpot contact\",\n  checkContact: \"Validate contact result\",\n  hasContact: \"Contact matched?\",\n  associations: \"Read company associations\",\n  choose: \"Select the primary company\",\n  hasCompany: \"Primary company resolved?\",\n  company: \"Read company metrics\",\n  result: \"Validate company metrics\",\n  outcome: \"Record this lead outcome\",\n  report: \"Calculate campaign report\",\n  sheet: \"Update campaign report\",\n};\nconst csvColumns = [\n  \"id\",\n  \"campaign_lead_map_id\",\n  \"status\",\n  \"category\",\n  \"is_interested\",\n  \"created_at\",\n  \"first_name\",\n  \"last_name\",\n  \"email\",\n  \"phone_number\",\n  \"company_name\",\n  \"website\",\n  \"location\",\n  \"custom_fields\",\n  \"linkedin_profile\",\n  \"company_url\",\n  \"is_unsubscribed\",\n  \"unsubscribed_client_id_map\",\n  \"last_email_sequence_sent\",\n  \"open_count\",\n  \"click_count\",\n  \"reply_count\",\n];\nfunction providerId(value, label) {\n  if (\n    (typeof value !== \"string\" && !Number.isSafeInteger(value)) ||\n    !/^[1-9]\\d*$/.test(String(value))\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return String(value);\n}\n\nfunction nonnegativeInteger(value, label, fallback) {\n  if (value == null || value === \"\") return fallback;\n  if (\n    !/^\\d+$/.test(String(value)) ||\n    !Number.isSafeInteger(Number(value)) ||\n    Number(value) > 2147483647\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return Number(value);\n}\n\nfunction timestamp(value, label) {\n  if (typeof value !== \"string\" || !Number.isFinite(Date.parse(value)))\n    throw new Error(\"Invalid \" + label);\n  return value;\n}\n\nfunction readCsv(text) {\n  if (typeof text !== \"string\") throw new Error(\"Invalid Smartlead CSV response\");\n  text = text.replace(/^\\uFEFF/, \"\");\n  // The fixed source also consumed exports as a JSON envelope containing text.\n  if (text.trimStart().startsWith(\"{\")) {\n    const wrapped = JSON.parse(text);\n    if (typeof wrapped.data !== \"string\") throw new Error(\"Invalid Smartlead CSV envelope\");\n    text = wrapped.data.replace(/^\\uFEFF/, \"\");\n  }\n  const rows = [];\n  let row = [],\n    field = \"\",\n    quoted = false,\n    closed = false;\n  const finishField = () => {\n    row.push(field);\n    field = \"\";\n    closed = false;\n  };\n  const finishRow = () => {\n    finishField();\n    if (row.length !== 1 || row[0] !== \"\") rows.push(row);\n    row = [];\n  };\n  for (let i = 0; i < text.length; i++) {\n    const char = text[i];\n    if (quoted) {\n      if (char !== '\"') field += char;\n      else if (text[i + 1] === '\"') {\n        field += '\"';\n        i++;\n      } else {\n        quoted = false;\n        closed = true;\n      }\n    } else if (char === \",\") finishField();\n    else if (char === \"\\n\" || char === \"\\r\") {\n      if (char === \"\\r\" && text[i + 1] === \"\\n\") i++;\n      finishRow();\n    } else if (char === '\"' && field === \"\" && !closed) quoted = true;\n    else if (char === '\"' || closed) throw new Error(\"Invalid Smartlead CSV quoting\");\n    else field += char;\n  }\n  if (quoted) throw new Error(\"Unclosed Smartlead CSV field\");\n  if (field !== \"\" || row.length || closed) finishRow();\n  const header = rows.shift();\n  if (\n    !header ||\n    new Set(header).size !== header.length ||\n    csvColumns.some((key) => !header.includes(key))\n  ) {\n    throw new Error(\"Unexpected Smartlead CSV columns\");\n  }\n\n  return rows.map((values) => {\n    if (values.length !== header.length) throw new Error(\"Invalid Smartlead CSV column count\");\n    const data = Object.fromEntries(\n      csvColumns.map((key) => [key, values[header.indexOf(key)] || null]),\n    );\n    data.id = providerId(data.id, \"Smartlead lead ID\");\n    if (data.campaign_lead_map_id != null)\n      data.campaign_lead_map_id = providerId(\n        data.campaign_lead_map_id,\n        \"Smartlead campaign lead map ID\",\n      );\n    timestamp(data.created_at, \"Smartlead activity creation date\");\n    for (const key of [\"is_interested\", \"is_unsubscribed\"]) {\n      if (data[key] != null && ![\"true\", \"false\"].includes(data[key]))\n        throw new Error(\"Invalid Smartlead \" + key);\n      data[key] = data[key] === \"true\";\n    }\n    for (const key of [\"open_count\", \"click_count\", \"reply_count\"])\n      data[key] = nonnegativeInteger(data[key], key, 0);\n    data.last_email_sequence_sent = nonnegativeInteger(\n      data.last_email_sequence_sent,\n      \"last_email_sequence_sent\",\n      null,\n    );\n    for (const key of [\"custom_fields\", \"unsubscribed_client_id_map\"])\n      if (data[key] != null) data[key] = JSON.parse(data[key]);\n    data.email = data.email?.trim() || null;\n    data.website = data.email?.match(/^[^@\\s]+@([^@\\s]+)$/)?.[1]?.toLowerCase() ?? null;\n    return data;\n  });\n}\n\nif (step === \"prepare\") {\n  const { body } = $input.first().json;\n  if (!Array.isArray(body)) throw new Error(\"Smartlead did not return a campaign list\");\n  const seen = new Set();\n  const rows = body.map((campaign) => {\n    const id = providerId(campaign.id, \"Smartlead campaign ID\");\n    if (seen.has(id) || typeof campaign.status !== \"string\" || !campaign.status)\n      throw new Error(\"Invalid Smartlead campaign list\");\n    seen.add(id);\n    timestamp(campaign.created_at, \"Smartlead campaign creation date\");\n    timestamp(campaign.updated_at, \"Smartlead campaign update date\");\n    return { json: { ...campaign, id }, pairedItem: { item: 0 } };\n  });\n  return rows.length ? rows : [{ json: {}, pairedItem: { item: 0 } }];\n}\n\nif (step === \"parse\") {\n  const campaigns = [],\n    activities = [];\n  const now = new Date().toISOString();\n  const input = $input.all();\n  const prepared = $(names.prepare).all();\n  if (input.length !== prepared.length) throw new Error(\"A Smartlead campaign export is missing\");\n  const ids = new Set();\n  for (let index = 0; index < input.length; index++) {\n    const campaign = $(names.prepare).itemMatching(index).json;\n    if (ids.has(campaign.id)) throw new Error(\"Duplicate Smartlead campaign export\");\n    ids.add(campaign.id);\n    campaigns.push({ ...campaign, campaign_id: campaign.id, psg_last_update_timestamp: now });\n    const leads = new Set();\n    for (const lead of readCsv(input[index].json.data)) {\n      if (leads.has(lead.id)) throw new Error(\"Duplicate Smartlead lead ID in the same campaign\");\n      leads.add(lead.id);\n      activities.push({ ...lead, campaign_id: campaign.id, psg_last_update_timestmap: now });\n    }\n  }\n  return [\n    { json: { campaigns, activities }, pairedItem: input.map((item, index) => ({ item: index })) },\n  ];\n}\n\nconst input = $input.first().json;\nconst lead = $(names.loop).itemMatching(0).json;\nconst identity = { id: lead.id, campaign_id: lead.campaign_id };\nconst success = (json) => [{ json: { ...identity, ...json }, pairedItem: { item: 0 } }];\nif (step === \"checkContact\") {\n  if (input.statusCode === 404) return success({ reason: \"no_contact\" });\n  if (input.statusCode !== 200)\n    throw new Error(\"HubSpot contact read failed (\" + input.statusCode + \")\");\n  const email = input.body?.properties?.email;\n  if (\n    typeof email !== \"string\" ||\n    email.toLowerCase() !== lead.email.toLowerCase() ||\n    input.body.archived\n  ) {\n    throw new Error(\"HubSpot returned a different contact\");\n  }\n  return success({ contactId: providerId(input.body.id, \"HubSpot contact ID\") });\n}\n\nif (step === \"choose\") {\n  const { body } = input;\n  if (!Array.isArray(body?.results)) throw new Error(\"Invalid HubSpot association response\");\n  if (body.paging?.next) return success({ reason: \"association_page_limit\" });\n  const primaryIds = new Set();\n  for (const association of body.results) {\n    if (!Array.isArray(association.associationTypes))\n      throw new Error(\"Invalid HubSpot association types\");\n    if (\n      association.associationTypes.some(\n        (type) => type.category === \"HUBSPOT_DEFINED\" && type.typeId === 1,\n      )\n    ) {\n      primaryIds.add(providerId(association.toObjectId, \"HubSpot primary company ID\"));\n    }\n  }\n  if (primaryIds.size !== 1)\n    return success({ reason: primaryIds.size ? \"ambiguous_primary\" : \"no_primary\" });\n  return success({ company_id: [...primaryIds][0] });\n}\n\nif (step === \"result\") {\n  const companyId = $(names.choose).itemMatching(0).json.company_id;\n  const { body } = input;\n  if (!body || body.archived || providerId(body.id, \"HubSpot company ID\") !== companyId)\n    throw new Error(\"HubSpot returned a different company\");\n  const metrics = body.properties;\n  if (\n    !metrics ||\n    !Object.hasOwn(metrics, \"lifecyclestage\") ||\n    !Object.hasOwn(metrics, \"hs_num_open_deals\") ||\n    (metrics.lifecyclestage !== null && typeof metrics.lifecyclestage !== \"string\")\n  )\n    throw new Error(\"HubSpot returned invalid company metrics\");\n  return success({\n    company_id: companyId,\n    lifecyclestage: metrics.lifecyclestage,\n    hs_num_open_deals: nonnegativeInteger(\n      metrics.hs_num_open_deals,\n      \"HubSpot open deal count\",\n      null,\n    ),\n    reason: \"matched\",\n  });\n}\n\nthrow new Error(\"Unknown campaign sync step\");\n"
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-hasCampaigns",
+      "name": "Campaigns available?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "sync-smartlead-campaign-analytics-to-sheets-hasCampaigns-test",
+              "leftValue": "={{ Boolean($json.id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-export",
+      "name": "Export campaign leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -120
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "=https://server.smartlead.ai/api/v1/campaigns/{{ $json.id }}/leads-export",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "fullResponse": true,
+              "neverError": false
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-parse",
+      "name": "Link CSV leads to campaigns",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "const step = \"parse\";\nconst names = {\n  manual: \"Test campaign sync\",\n  schedule: \"Refresh daily at midnight\",\n  list: \"List Smartlead campaigns\",\n  prepare: \"Validate campaigns\",\n  hasCampaigns: \"Campaigns available?\",\n  export: \"Export campaign leads\",\n  parse: \"Link CSV leads to campaigns\",\n  imports: \"Upsert campaigns and activity\",\n  stale: \"Find stale HubSpot activity\",\n  hasActivities: \"Activities available?\",\n  loop: \"Check one lead at a time\",\n  contact: \"Look up exact HubSpot contact\",\n  checkContact: \"Validate contact result\",\n  hasContact: \"Contact matched?\",\n  associations: \"Read company associations\",\n  choose: \"Select the primary company\",\n  hasCompany: \"Primary company resolved?\",\n  company: \"Read company metrics\",\n  result: \"Validate company metrics\",\n  outcome: \"Record this lead outcome\",\n  report: \"Calculate campaign report\",\n  sheet: \"Update campaign report\",\n};\nconst csvColumns = [\n  \"id\",\n  \"campaign_lead_map_id\",\n  \"status\",\n  \"category\",\n  \"is_interested\",\n  \"created_at\",\n  \"first_name\",\n  \"last_name\",\n  \"email\",\n  \"phone_number\",\n  \"company_name\",\n  \"website\",\n  \"location\",\n  \"custom_fields\",\n  \"linkedin_profile\",\n  \"company_url\",\n  \"is_unsubscribed\",\n  \"unsubscribed_client_id_map\",\n  \"last_email_sequence_sent\",\n  \"open_count\",\n  \"click_count\",\n  \"reply_count\",\n];\nfunction providerId(value, label) {\n  if (\n    (typeof value !== \"string\" && !Number.isSafeInteger(value)) ||\n    !/^[1-9]\\d*$/.test(String(value))\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return String(value);\n}\n\nfunction nonnegativeInteger(value, label, fallback) {\n  if (value == null || value === \"\") return fallback;\n  if (\n    !/^\\d+$/.test(String(value)) ||\n    !Number.isSafeInteger(Number(value)) ||\n    Number(value) > 2147483647\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return Number(value);\n}\n\nfunction timestamp(value, label) {\n  if (typeof value !== \"string\" || !Number.isFinite(Date.parse(value)))\n    throw new Error(\"Invalid \" + label);\n  return value;\n}\n\nfunction readCsv(text) {\n  if (typeof text !== \"string\") throw new Error(\"Invalid Smartlead CSV response\");\n  text = text.replace(/^\\uFEFF/, \"\");\n  // The fixed source also consumed exports as a JSON envelope containing text.\n  if (text.trimStart().startsWith(\"{\")) {\n    const wrapped = JSON.parse(text);\n    if (typeof wrapped.data !== \"string\") throw new Error(\"Invalid Smartlead CSV envelope\");\n    text = wrapped.data.replace(/^\\uFEFF/, \"\");\n  }\n  const rows = [];\n  let row = [],\n    field = \"\",\n    quoted = false,\n    closed = false;\n  const finishField = () => {\n    row.push(field);\n    field = \"\";\n    closed = false;\n  };\n  const finishRow = () => {\n    finishField();\n    if (row.length !== 1 || row[0] !== \"\") rows.push(row);\n    row = [];\n  };\n  for (let i = 0; i < text.length; i++) {\n    const char = text[i];\n    if (quoted) {\n      if (char !== '\"') field += char;\n      else if (text[i + 1] === '\"') {\n        field += '\"';\n        i++;\n      } else {\n        quoted = false;\n        closed = true;\n      }\n    } else if (char === \",\") finishField();\n    else if (char === \"\\n\" || char === \"\\r\") {\n      if (char === \"\\r\" && text[i + 1] === \"\\n\") i++;\n      finishRow();\n    } else if (char === '\"' && field === \"\" && !closed) quoted = true;\n    else if (char === '\"' || closed) throw new Error(\"Invalid Smartlead CSV quoting\");\n    else field += char;\n  }\n  if (quoted) throw new Error(\"Unclosed Smartlead CSV field\");\n  if (field !== \"\" || row.length || closed) finishRow();\n  const header = rows.shift();\n  if (\n    !header ||\n    new Set(header).size !== header.length ||\n    csvColumns.some((key) => !header.includes(key))\n  ) {\n    throw new Error(\"Unexpected Smartlead CSV columns\");\n  }\n\n  return rows.map((values) => {\n    if (values.length !== header.length) throw new Error(\"Invalid Smartlead CSV column count\");\n    const data = Object.fromEntries(\n      csvColumns.map((key) => [key, values[header.indexOf(key)] || null]),\n    );\n    data.id = providerId(data.id, \"Smartlead lead ID\");\n    if (data.campaign_lead_map_id != null)\n      data.campaign_lead_map_id = providerId(\n        data.campaign_lead_map_id,\n        \"Smartlead campaign lead map ID\",\n      );\n    timestamp(data.created_at, \"Smartlead activity creation date\");\n    for (const key of [\"is_interested\", \"is_unsubscribed\"]) {\n      if (data[key] != null && ![\"true\", \"false\"].includes(data[key]))\n        throw new Error(\"Invalid Smartlead \" + key);\n      data[key] = data[key] === \"true\";\n    }\n    for (const key of [\"open_count\", \"click_count\", \"reply_count\"])\n      data[key] = nonnegativeInteger(data[key], key, 0);\n    data.last_email_sequence_sent = nonnegativeInteger(\n      data.last_email_sequence_sent,\n      \"last_email_sequence_sent\",\n      null,\n    );\n    for (const key of [\"custom_fields\", \"unsubscribed_client_id_map\"])\n      if (data[key] != null) data[key] = JSON.parse(data[key]);\n    data.email = data.email?.trim() || null;\n    data.website = data.email?.match(/^[^@\\s]+@([^@\\s]+)$/)?.[1]?.toLowerCase() ?? null;\n    return data;\n  });\n}\n\nif (step === \"prepare\") {\n  const { body } = $input.first().json;\n  if (!Array.isArray(body)) throw new Error(\"Smartlead did not return a campaign list\");\n  const seen = new Set();\n  const rows = body.map((campaign) => {\n    const id = providerId(campaign.id, \"Smartlead campaign ID\");\n    if (seen.has(id) || typeof campaign.status !== \"string\" || !campaign.status)\n      throw new Error(\"Invalid Smartlead campaign list\");\n    seen.add(id);\n    timestamp(campaign.created_at, \"Smartlead campaign creation date\");\n    timestamp(campaign.updated_at, \"Smartlead campaign update date\");\n    return { json: { ...campaign, id }, pairedItem: { item: 0 } };\n  });\n  return rows.length ? rows : [{ json: {}, pairedItem: { item: 0 } }];\n}\n\nif (step === \"parse\") {\n  const campaigns = [],\n    activities = [];\n  const now = new Date().toISOString();\n  const input = $input.all();\n  const prepared = $(names.prepare).all();\n  if (input.length !== prepared.length) throw new Error(\"A Smartlead campaign export is missing\");\n  const ids = new Set();\n  for (let index = 0; index < input.length; index++) {\n    const campaign = $(names.prepare).itemMatching(index).json;\n    if (ids.has(campaign.id)) throw new Error(\"Duplicate Smartlead campaign export\");\n    ids.add(campaign.id);\n    campaigns.push({ ...campaign, campaign_id: campaign.id, psg_last_update_timestamp: now });\n    const leads = new Set();\n    for (const lead of readCsv(input[index].json.data)) {\n      if (leads.has(lead.id)) throw new Error(\"Duplicate Smartlead lead ID in the same campaign\");\n      leads.add(lead.id);\n      activities.push({ ...lead, campaign_id: campaign.id, psg_last_update_timestmap: now });\n    }\n  }\n  return [\n    { json: { campaigns, activities }, pairedItem: input.map((item, index) => ({ item: index })) },\n  ];\n}\n\nconst input = $input.first().json;\nconst lead = $(names.loop).itemMatching(0).json;\nconst identity = { id: lead.id, campaign_id: lead.campaign_id };\nconst success = (json) => [{ json: { ...identity, ...json }, pairedItem: { item: 0 } }];\nif (step === \"checkContact\") {\n  if (input.statusCode === 404) return success({ reason: \"no_contact\" });\n  if (input.statusCode !== 200)\n    throw new Error(\"HubSpot contact read failed (\" + input.statusCode + \")\");\n  const email = input.body?.properties?.email;\n  if (\n    typeof email !== \"string\" ||\n    email.toLowerCase() !== lead.email.toLowerCase() ||\n    input.body.archived\n  ) {\n    throw new Error(\"HubSpot returned a different contact\");\n  }\n  return success({ contactId: providerId(input.body.id, \"HubSpot contact ID\") });\n}\n\nif (step === \"choose\") {\n  const { body } = input;\n  if (!Array.isArray(body?.results)) throw new Error(\"Invalid HubSpot association response\");\n  if (body.paging?.next) return success({ reason: \"association_page_limit\" });\n  const primaryIds = new Set();\n  for (const association of body.results) {\n    if (!Array.isArray(association.associationTypes))\n      throw new Error(\"Invalid HubSpot association types\");\n    if (\n      association.associationTypes.some(\n        (type) => type.category === \"HUBSPOT_DEFINED\" && type.typeId === 1,\n      )\n    ) {\n      primaryIds.add(providerId(association.toObjectId, \"HubSpot primary company ID\"));\n    }\n  }\n  if (primaryIds.size !== 1)\n    return success({ reason: primaryIds.size ? \"ambiguous_primary\" : \"no_primary\" });\n  return success({ company_id: [...primaryIds][0] });\n}\n\nif (step === \"result\") {\n  const companyId = $(names.choose).itemMatching(0).json.company_id;\n  const { body } = input;\n  if (!body || body.archived || providerId(body.id, \"HubSpot company ID\") !== companyId)\n    throw new Error(\"HubSpot returned a different company\");\n  const metrics = body.properties;\n  if (\n    !metrics ||\n    !Object.hasOwn(metrics, \"lifecyclestage\") ||\n    !Object.hasOwn(metrics, \"hs_num_open_deals\") ||\n    (metrics.lifecyclestage !== null && typeof metrics.lifecyclestage !== \"string\")\n  )\n    throw new Error(\"HubSpot returned invalid company metrics\");\n  return success({\n    company_id: companyId,\n    lifecyclestage: metrics.lifecyclestage,\n    hs_num_open_deals: nonnegativeInteger(\n      metrics.hs_num_open_deals,\n      \"HubSpot open deal count\",\n      null,\n    ),\n    reason: \"matched\",\n  });\n}\n\nthrow new Error(\"Unknown campaign sync step\");\n"
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-imports",
+      "name": "Upsert campaigns and activity",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1320,
+        -120
+      ],
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "WITH campaigns AS (\nINSERT INTO outbound_activities.ce_campaign (campaign_id, name, status, user_id, client_id, created_at, updated_at, track_settings, unsubscribe_text, max_leads_per_day, parent_campaign_id, send_as_plain_text, stop_lead_settings, follow_up_percentage, min_time_btwn_emails, scheduler_cron_value, enable_ai_esp_matching, psg_last_update_timestamp)\nSELECT campaign_id, name, status, user_id, client_id, created_at, updated_at, track_settings, unsubscribe_text, max_leads_per_day, parent_campaign_id, send_as_plain_text, stop_lead_settings, follow_up_percentage, min_time_btwn_emails, scheduler_cron_value, enable_ai_esp_matching, psg_last_update_timestamp\nFROM jsonb_populate_recordset(NULL::outbound_activities.ce_campaign, $1::jsonb->'campaigns')\nON CONFLICT (campaign_id) DO UPDATE SET\n  name = EXCLUDED.name,\n  status = EXCLUDED.status,\n  user_id = EXCLUDED.user_id,\n  client_id = EXCLUDED.client_id,\n  created_at = EXCLUDED.created_at,\n  updated_at = EXCLUDED.updated_at,\n  track_settings = EXCLUDED.track_settings,\n  unsubscribe_text = EXCLUDED.unsubscribe_text,\n  max_leads_per_day = EXCLUDED.max_leads_per_day,\n  parent_campaign_id = EXCLUDED.parent_campaign_id,\n  send_as_plain_text = EXCLUDED.send_as_plain_text,\n  stop_lead_settings = EXCLUDED.stop_lead_settings,\n  follow_up_percentage = EXCLUDED.follow_up_percentage,\n  min_time_btwn_emails = EXCLUDED.min_time_btwn_emails,\n  scheduler_cron_value = EXCLUDED.scheduler_cron_value,\n  enable_ai_esp_matching = EXCLUDED.enable_ai_esp_matching,\n  psg_last_update_timestamp = EXCLUDED.psg_last_update_timestamp\nRETURNING 1\n), activities AS (\nINSERT INTO outbound_activities.ce_campaign_activity (id, campaign_lead_map_id, status, category, is_interested, created_at, first_name, last_name, email, phone_number, company_name, website, location, custom_fields, linkedin_profile, company_url, is_unsubscribed, unsubscribed_client_id_map, last_email_sequence_sent, open_count, click_count, reply_count, campaign_id, psg_last_update_timestmap)\nSELECT id, campaign_lead_map_id, status, category, is_interested, created_at, first_name, last_name, email, phone_number, company_name, website, location, custom_fields, linkedin_profile, company_url, is_unsubscribed, unsubscribed_client_id_map, last_email_sequence_sent, open_count, click_count, reply_count, campaign_id, psg_last_update_timestmap\nFROM jsonb_populate_recordset(NULL::outbound_activities.ce_campaign_activity, $1::jsonb->'activities')\nON CONFLICT (campaign_id, id) DO UPDATE SET\n  campaign_lead_map_id = EXCLUDED.campaign_lead_map_id,\n  status = EXCLUDED.status,\n  category = EXCLUDED.category,\n  is_interested = EXCLUDED.is_interested,\n  created_at = EXCLUDED.created_at,\n  first_name = EXCLUDED.first_name,\n  last_name = EXCLUDED.last_name,\n  email = EXCLUDED.email,\n  phone_number = EXCLUDED.phone_number,\n  company_name = EXCLUDED.company_name,\n  website = EXCLUDED.website,\n  location = EXCLUDED.location,\n  custom_fields = EXCLUDED.custom_fields,\n  linkedin_profile = EXCLUDED.linkedin_profile,\n  company_url = EXCLUDED.company_url,\n  is_unsubscribed = EXCLUDED.is_unsubscribed,\n  unsubscribed_client_id_map = EXCLUDED.unsubscribed_client_id_map,\n  last_email_sequence_sent = EXCLUDED.last_email_sequence_sent,\n  open_count = EXCLUDED.open_count,\n  click_count = EXCLUDED.click_count,\n  reply_count = EXCLUDED.reply_count,\n  psg_last_update_timestmap = EXCLUDED.psg_last_update_timestmap\nRETURNING 1\n)\nSELECT (SELECT count(*) FROM campaigns) AS campaigns, (SELECT count(*) FROM activities) AS activities",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($json) }}",
+          "queryBatching": "independently"
+        }
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-stale",
+      "name": "Find stale HubSpot activity",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT id::text, campaign_id::text, email\nFROM outbound_activities.ce_campaign_activity AS activity\nWHERE EXISTS (SELECT 1 FROM outbound_activities.ce_campaign AS c WHERE c.campaign_id = activity.campaign_id)\n  AND email ~ '^[^[:space:]@]+@[^[:space:]@]+$'\n  AND (hb_lifecyclestage_check_timestamp IS NULL\n    OR hb_lifecyclestage_check_timestamp < NOW() - INTERVAL '24 hours')\nORDER BY hb_lifecyclestage_check_timestamp NULLS FIRST, campaign_id, id\nLIMIT 5000",
+        "options": {
+          "queryBatching": "independently"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-hasActivities",
+      "name": "Activities available?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "sync-smartlead-campaign-analytics-to-sheets-hasActivities-test",
+              "leftValue": "={{ Boolean($json.id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-loop",
+      "name": "Check one lead at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        -150
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-contact",
+      "name": "Look up exact HubSpot contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        -270
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ encodeURIComponent($json.email) }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "idProperty",
+              "value": "email"
+            },
+            {
+              "name": "properties",
+              "value": "email"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-checkContact",
+      "name": "Validate contact result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -270
+      ],
+      "parameters": {
+        "jsCode": "const step = \"checkContact\";\nconst names = {\n  manual: \"Test campaign sync\",\n  schedule: \"Refresh daily at midnight\",\n  list: \"List Smartlead campaigns\",\n  prepare: \"Validate campaigns\",\n  hasCampaigns: \"Campaigns available?\",\n  export: \"Export campaign leads\",\n  parse: \"Link CSV leads to campaigns\",\n  imports: \"Upsert campaigns and activity\",\n  stale: \"Find stale HubSpot activity\",\n  hasActivities: \"Activities available?\",\n  loop: \"Check one lead at a time\",\n  contact: \"Look up exact HubSpot contact\",\n  checkContact: \"Validate contact result\",\n  hasContact: \"Contact matched?\",\n  associations: \"Read company associations\",\n  choose: \"Select the primary company\",\n  hasCompany: \"Primary company resolved?\",\n  company: \"Read company metrics\",\n  result: \"Validate company metrics\",\n  outcome: \"Record this lead outcome\",\n  report: \"Calculate campaign report\",\n  sheet: \"Update campaign report\",\n};\nconst csvColumns = [\n  \"id\",\n  \"campaign_lead_map_id\",\n  \"status\",\n  \"category\",\n  \"is_interested\",\n  \"created_at\",\n  \"first_name\",\n  \"last_name\",\n  \"email\",\n  \"phone_number\",\n  \"company_name\",\n  \"website\",\n  \"location\",\n  \"custom_fields\",\n  \"linkedin_profile\",\n  \"company_url\",\n  \"is_unsubscribed\",\n  \"unsubscribed_client_id_map\",\n  \"last_email_sequence_sent\",\n  \"open_count\",\n  \"click_count\",\n  \"reply_count\",\n];\nfunction providerId(value, label) {\n  if (\n    (typeof value !== \"string\" && !Number.isSafeInteger(value)) ||\n    !/^[1-9]\\d*$/.test(String(value))\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return String(value);\n}\n\nfunction nonnegativeInteger(value, label, fallback) {\n  if (value == null || value === \"\") return fallback;\n  if (\n    !/^\\d+$/.test(String(value)) ||\n    !Number.isSafeInteger(Number(value)) ||\n    Number(value) > 2147483647\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return Number(value);\n}\n\nfunction timestamp(value, label) {\n  if (typeof value !== \"string\" || !Number.isFinite(Date.parse(value)))\n    throw new Error(\"Invalid \" + label);\n  return value;\n}\n\nfunction readCsv(text) {\n  if (typeof text !== \"string\") throw new Error(\"Invalid Smartlead CSV response\");\n  text = text.replace(/^\\uFEFF/, \"\");\n  // The fixed source also consumed exports as a JSON envelope containing text.\n  if (text.trimStart().startsWith(\"{\")) {\n    const wrapped = JSON.parse(text);\n    if (typeof wrapped.data !== \"string\") throw new Error(\"Invalid Smartlead CSV envelope\");\n    text = wrapped.data.replace(/^\\uFEFF/, \"\");\n  }\n  const rows = [];\n  let row = [],\n    field = \"\",\n    quoted = false,\n    closed = false;\n  const finishField = () => {\n    row.push(field);\n    field = \"\";\n    closed = false;\n  };\n  const finishRow = () => {\n    finishField();\n    if (row.length !== 1 || row[0] !== \"\") rows.push(row);\n    row = [];\n  };\n  for (let i = 0; i < text.length; i++) {\n    const char = text[i];\n    if (quoted) {\n      if (char !== '\"') field += char;\n      else if (text[i + 1] === '\"') {\n        field += '\"';\n        i++;\n      } else {\n        quoted = false;\n        closed = true;\n      }\n    } else if (char === \",\") finishField();\n    else if (char === \"\\n\" || char === \"\\r\") {\n      if (char === \"\\r\" && text[i + 1] === \"\\n\") i++;\n      finishRow();\n    } else if (char === '\"' && field === \"\" && !closed) quoted = true;\n    else if (char === '\"' || closed) throw new Error(\"Invalid Smartlead CSV quoting\");\n    else field += char;\n  }\n  if (quoted) throw new Error(\"Unclosed Smartlead CSV field\");\n  if (field !== \"\" || row.length || closed) finishRow();\n  const header = rows.shift();\n  if (\n    !header ||\n    new Set(header).size !== header.length ||\n    csvColumns.some((key) => !header.includes(key))\n  ) {\n    throw new Error(\"Unexpected Smartlead CSV columns\");\n  }\n\n  return rows.map((values) => {\n    if (values.length !== header.length) throw new Error(\"Invalid Smartlead CSV column count\");\n    const data = Object.fromEntries(\n      csvColumns.map((key) => [key, values[header.indexOf(key)] || null]),\n    );\n    data.id = providerId(data.id, \"Smartlead lead ID\");\n    if (data.campaign_lead_map_id != null)\n      data.campaign_lead_map_id = providerId(\n        data.campaign_lead_map_id,\n        \"Smartlead campaign lead map ID\",\n      );\n    timestamp(data.created_at, \"Smartlead activity creation date\");\n    for (const key of [\"is_interested\", \"is_unsubscribed\"]) {\n      if (data[key] != null && ![\"true\", \"false\"].includes(data[key]))\n        throw new Error(\"Invalid Smartlead \" + key);\n      data[key] = data[key] === \"true\";\n    }\n    for (const key of [\"open_count\", \"click_count\", \"reply_count\"])\n      data[key] = nonnegativeInteger(data[key], key, 0);\n    data.last_email_sequence_sent = nonnegativeInteger(\n      data.last_email_sequence_sent,\n      \"last_email_sequence_sent\",\n      null,\n    );\n    for (const key of [\"custom_fields\", \"unsubscribed_client_id_map\"])\n      if (data[key] != null) data[key] = JSON.parse(data[key]);\n    data.email = data.email?.trim() || null;\n    data.website = data.email?.match(/^[^@\\s]+@([^@\\s]+)$/)?.[1]?.toLowerCase() ?? null;\n    return data;\n  });\n}\n\nif (step === \"prepare\") {\n  const { body } = $input.first().json;\n  if (!Array.isArray(body)) throw new Error(\"Smartlead did not return a campaign list\");\n  const seen = new Set();\n  const rows = body.map((campaign) => {\n    const id = providerId(campaign.id, \"Smartlead campaign ID\");\n    if (seen.has(id) || typeof campaign.status !== \"string\" || !campaign.status)\n      throw new Error(\"Invalid Smartlead campaign list\");\n    seen.add(id);\n    timestamp(campaign.created_at, \"Smartlead campaign creation date\");\n    timestamp(campaign.updated_at, \"Smartlead campaign update date\");\n    return { json: { ...campaign, id }, pairedItem: { item: 0 } };\n  });\n  return rows.length ? rows : [{ json: {}, pairedItem: { item: 0 } }];\n}\n\nif (step === \"parse\") {\n  const campaigns = [],\n    activities = [];\n  const now = new Date().toISOString();\n  const input = $input.all();\n  const prepared = $(names.prepare).all();\n  if (input.length !== prepared.length) throw new Error(\"A Smartlead campaign export is missing\");\n  const ids = new Set();\n  for (let index = 0; index < input.length; index++) {\n    const campaign = $(names.prepare).itemMatching(index).json;\n    if (ids.has(campaign.id)) throw new Error(\"Duplicate Smartlead campaign export\");\n    ids.add(campaign.id);\n    campaigns.push({ ...campaign, campaign_id: campaign.id, psg_last_update_timestamp: now });\n    const leads = new Set();\n    for (const lead of readCsv(input[index].json.data)) {\n      if (leads.has(lead.id)) throw new Error(\"Duplicate Smartlead lead ID in the same campaign\");\n      leads.add(lead.id);\n      activities.push({ ...lead, campaign_id: campaign.id, psg_last_update_timestmap: now });\n    }\n  }\n  return [\n    { json: { campaigns, activities }, pairedItem: input.map((item, index) => ({ item: index })) },\n  ];\n}\n\nconst input = $input.first().json;\nconst lead = $(names.loop).itemMatching(0).json;\nconst identity = { id: lead.id, campaign_id: lead.campaign_id };\nconst success = (json) => [{ json: { ...identity, ...json }, pairedItem: { item: 0 } }];\nif (step === \"checkContact\") {\n  if (input.statusCode === 404) return success({ reason: \"no_contact\" });\n  if (input.statusCode !== 200)\n    throw new Error(\"HubSpot contact read failed (\" + input.statusCode + \")\");\n  const email = input.body?.properties?.email;\n  if (\n    typeof email !== \"string\" ||\n    email.toLowerCase() !== lead.email.toLowerCase() ||\n    input.body.archived\n  ) {\n    throw new Error(\"HubSpot returned a different contact\");\n  }\n  return success({ contactId: providerId(input.body.id, \"HubSpot contact ID\") });\n}\n\nif (step === \"choose\") {\n  const { body } = input;\n  if (!Array.isArray(body?.results)) throw new Error(\"Invalid HubSpot association response\");\n  if (body.paging?.next) return success({ reason: \"association_page_limit\" });\n  const primaryIds = new Set();\n  for (const association of body.results) {\n    if (!Array.isArray(association.associationTypes))\n      throw new Error(\"Invalid HubSpot association types\");\n    if (\n      association.associationTypes.some(\n        (type) => type.category === \"HUBSPOT_DEFINED\" && type.typeId === 1,\n      )\n    ) {\n      primaryIds.add(providerId(association.toObjectId, \"HubSpot primary company ID\"));\n    }\n  }\n  if (primaryIds.size !== 1)\n    return success({ reason: primaryIds.size ? \"ambiguous_primary\" : \"no_primary\" });\n  return success({ company_id: [...primaryIds][0] });\n}\n\nif (step === \"result\") {\n  const companyId = $(names.choose).itemMatching(0).json.company_id;\n  const { body } = input;\n  if (!body || body.archived || providerId(body.id, \"HubSpot company ID\") !== companyId)\n    throw new Error(\"HubSpot returned a different company\");\n  const metrics = body.properties;\n  if (\n    !metrics ||\n    !Object.hasOwn(metrics, \"lifecyclestage\") ||\n    !Object.hasOwn(metrics, \"hs_num_open_deals\") ||\n    (metrics.lifecyclestage !== null && typeof metrics.lifecyclestage !== \"string\")\n  )\n    throw new Error(\"HubSpot returned invalid company metrics\");\n  return success({\n    company_id: companyId,\n    lifecyclestage: metrics.lifecyclestage,\n    hs_num_open_deals: nonnegativeInteger(\n      metrics.hs_num_open_deals,\n      \"HubSpot open deal count\",\n      null,\n    ),\n    reason: \"matched\",\n  });\n}\n\nthrow new Error(\"Unknown campaign sync step\");\n"
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-hasContact",
+      "name": "Contact matched?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        -270
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "sync-smartlead-campaign-analytics-to-sheets-hasContact-test",
+              "leftValue": "={{ Boolean($json.contactId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-associations",
+      "name": "Read company associations",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        -360
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "=https://api.hubapi.com/crm/v4/objects/contacts/{{ $json.contactId }}/associations/companies",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": false
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "500"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-choose",
+      "name": "Select the primary company",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        -360
+      ],
+      "parameters": {
+        "jsCode": "const step = \"choose\";\nconst names = {\n  manual: \"Test campaign sync\",\n  schedule: \"Refresh daily at midnight\",\n  list: \"List Smartlead campaigns\",\n  prepare: \"Validate campaigns\",\n  hasCampaigns: \"Campaigns available?\",\n  export: \"Export campaign leads\",\n  parse: \"Link CSV leads to campaigns\",\n  imports: \"Upsert campaigns and activity\",\n  stale: \"Find stale HubSpot activity\",\n  hasActivities: \"Activities available?\",\n  loop: \"Check one lead at a time\",\n  contact: \"Look up exact HubSpot contact\",\n  checkContact: \"Validate contact result\",\n  hasContact: \"Contact matched?\",\n  associations: \"Read company associations\",\n  choose: \"Select the primary company\",\n  hasCompany: \"Primary company resolved?\",\n  company: \"Read company metrics\",\n  result: \"Validate company metrics\",\n  outcome: \"Record this lead outcome\",\n  report: \"Calculate campaign report\",\n  sheet: \"Update campaign report\",\n};\nconst csvColumns = [\n  \"id\",\n  \"campaign_lead_map_id\",\n  \"status\",\n  \"category\",\n  \"is_interested\",\n  \"created_at\",\n  \"first_name\",\n  \"last_name\",\n  \"email\",\n  \"phone_number\",\n  \"company_name\",\n  \"website\",\n  \"location\",\n  \"custom_fields\",\n  \"linkedin_profile\",\n  \"company_url\",\n  \"is_unsubscribed\",\n  \"unsubscribed_client_id_map\",\n  \"last_email_sequence_sent\",\n  \"open_count\",\n  \"click_count\",\n  \"reply_count\",\n];\nfunction providerId(value, label) {\n  if (\n    (typeof value !== \"string\" && !Number.isSafeInteger(value)) ||\n    !/^[1-9]\\d*$/.test(String(value))\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return String(value);\n}\n\nfunction nonnegativeInteger(value, label, fallback) {\n  if (value == null || value === \"\") return fallback;\n  if (\n    !/^\\d+$/.test(String(value)) ||\n    !Number.isSafeInteger(Number(value)) ||\n    Number(value) > 2147483647\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return Number(value);\n}\n\nfunction timestamp(value, label) {\n  if (typeof value !== \"string\" || !Number.isFinite(Date.parse(value)))\n    throw new Error(\"Invalid \" + label);\n  return value;\n}\n\nfunction readCsv(text) {\n  if (typeof text !== \"string\") throw new Error(\"Invalid Smartlead CSV response\");\n  text = text.replace(/^\\uFEFF/, \"\");\n  // The fixed source also consumed exports as a JSON envelope containing text.\n  if (text.trimStart().startsWith(\"{\")) {\n    const wrapped = JSON.parse(text);\n    if (typeof wrapped.data !== \"string\") throw new Error(\"Invalid Smartlead CSV envelope\");\n    text = wrapped.data.replace(/^\\uFEFF/, \"\");\n  }\n  const rows = [];\n  let row = [],\n    field = \"\",\n    quoted = false,\n    closed = false;\n  const finishField = () => {\n    row.push(field);\n    field = \"\";\n    closed = false;\n  };\n  const finishRow = () => {\n    finishField();\n    if (row.length !== 1 || row[0] !== \"\") rows.push(row);\n    row = [];\n  };\n  for (let i = 0; i < text.length; i++) {\n    const char = text[i];\n    if (quoted) {\n      if (char !== '\"') field += char;\n      else if (text[i + 1] === '\"') {\n        field += '\"';\n        i++;\n      } else {\n        quoted = false;\n        closed = true;\n      }\n    } else if (char === \",\") finishField();\n    else if (char === \"\\n\" || char === \"\\r\") {\n      if (char === \"\\r\" && text[i + 1] === \"\\n\") i++;\n      finishRow();\n    } else if (char === '\"' && field === \"\" && !closed) quoted = true;\n    else if (char === '\"' || closed) throw new Error(\"Invalid Smartlead CSV quoting\");\n    else field += char;\n  }\n  if (quoted) throw new Error(\"Unclosed Smartlead CSV field\");\n  if (field !== \"\" || row.length || closed) finishRow();\n  const header = rows.shift();\n  if (\n    !header ||\n    new Set(header).size !== header.length ||\n    csvColumns.some((key) => !header.includes(key))\n  ) {\n    throw new Error(\"Unexpected Smartlead CSV columns\");\n  }\n\n  return rows.map((values) => {\n    if (values.length !== header.length) throw new Error(\"Invalid Smartlead CSV column count\");\n    const data = Object.fromEntries(\n      csvColumns.map((key) => [key, values[header.indexOf(key)] || null]),\n    );\n    data.id = providerId(data.id, \"Smartlead lead ID\");\n    if (data.campaign_lead_map_id != null)\n      data.campaign_lead_map_id = providerId(\n        data.campaign_lead_map_id,\n        \"Smartlead campaign lead map ID\",\n      );\n    timestamp(data.created_at, \"Smartlead activity creation date\");\n    for (const key of [\"is_interested\", \"is_unsubscribed\"]) {\n      if (data[key] != null && ![\"true\", \"false\"].includes(data[key]))\n        throw new Error(\"Invalid Smartlead \" + key);\n      data[key] = data[key] === \"true\";\n    }\n    for (const key of [\"open_count\", \"click_count\", \"reply_count\"])\n      data[key] = nonnegativeInteger(data[key], key, 0);\n    data.last_email_sequence_sent = nonnegativeInteger(\n      data.last_email_sequence_sent,\n      \"last_email_sequence_sent\",\n      null,\n    );\n    for (const key of [\"custom_fields\", \"unsubscribed_client_id_map\"])\n      if (data[key] != null) data[key] = JSON.parse(data[key]);\n    data.email = data.email?.trim() || null;\n    data.website = data.email?.match(/^[^@\\s]+@([^@\\s]+)$/)?.[1]?.toLowerCase() ?? null;\n    return data;\n  });\n}\n\nif (step === \"prepare\") {\n  const { body } = $input.first().json;\n  if (!Array.isArray(body)) throw new Error(\"Smartlead did not return a campaign list\");\n  const seen = new Set();\n  const rows = body.map((campaign) => {\n    const id = providerId(campaign.id, \"Smartlead campaign ID\");\n    if (seen.has(id) || typeof campaign.status !== \"string\" || !campaign.status)\n      throw new Error(\"Invalid Smartlead campaign list\");\n    seen.add(id);\n    timestamp(campaign.created_at, \"Smartlead campaign creation date\");\n    timestamp(campaign.updated_at, \"Smartlead campaign update date\");\n    return { json: { ...campaign, id }, pairedItem: { item: 0 } };\n  });\n  return rows.length ? rows : [{ json: {}, pairedItem: { item: 0 } }];\n}\n\nif (step === \"parse\") {\n  const campaigns = [],\n    activities = [];\n  const now = new Date().toISOString();\n  const input = $input.all();\n  const prepared = $(names.prepare).all();\n  if (input.length !== prepared.length) throw new Error(\"A Smartlead campaign export is missing\");\n  const ids = new Set();\n  for (let index = 0; index < input.length; index++) {\n    const campaign = $(names.prepare).itemMatching(index).json;\n    if (ids.has(campaign.id)) throw new Error(\"Duplicate Smartlead campaign export\");\n    ids.add(campaign.id);\n    campaigns.push({ ...campaign, campaign_id: campaign.id, psg_last_update_timestamp: now });\n    const leads = new Set();\n    for (const lead of readCsv(input[index].json.data)) {\n      if (leads.has(lead.id)) throw new Error(\"Duplicate Smartlead lead ID in the same campaign\");\n      leads.add(lead.id);\n      activities.push({ ...lead, campaign_id: campaign.id, psg_last_update_timestmap: now });\n    }\n  }\n  return [\n    { json: { campaigns, activities }, pairedItem: input.map((item, index) => ({ item: index })) },\n  ];\n}\n\nconst input = $input.first().json;\nconst lead = $(names.loop).itemMatching(0).json;\nconst identity = { id: lead.id, campaign_id: lead.campaign_id };\nconst success = (json) => [{ json: { ...identity, ...json }, pairedItem: { item: 0 } }];\nif (step === \"checkContact\") {\n  if (input.statusCode === 404) return success({ reason: \"no_contact\" });\n  if (input.statusCode !== 200)\n    throw new Error(\"HubSpot contact read failed (\" + input.statusCode + \")\");\n  const email = input.body?.properties?.email;\n  if (\n    typeof email !== \"string\" ||\n    email.toLowerCase() !== lead.email.toLowerCase() ||\n    input.body.archived\n  ) {\n    throw new Error(\"HubSpot returned a different contact\");\n  }\n  return success({ contactId: providerId(input.body.id, \"HubSpot contact ID\") });\n}\n\nif (step === \"choose\") {\n  const { body } = input;\n  if (!Array.isArray(body?.results)) throw new Error(\"Invalid HubSpot association response\");\n  if (body.paging?.next) return success({ reason: \"association_page_limit\" });\n  const primaryIds = new Set();\n  for (const association of body.results) {\n    if (!Array.isArray(association.associationTypes))\n      throw new Error(\"Invalid HubSpot association types\");\n    if (\n      association.associationTypes.some(\n        (type) => type.category === \"HUBSPOT_DEFINED\" && type.typeId === 1,\n      )\n    ) {\n      primaryIds.add(providerId(association.toObjectId, \"HubSpot primary company ID\"));\n    }\n  }\n  if (primaryIds.size !== 1)\n    return success({ reason: primaryIds.size ? \"ambiguous_primary\" : \"no_primary\" });\n  return success({ company_id: [...primaryIds][0] });\n}\n\nif (step === \"result\") {\n  const companyId = $(names.choose).itemMatching(0).json.company_id;\n  const { body } = input;\n  if (!body || body.archived || providerId(body.id, \"HubSpot company ID\") !== companyId)\n    throw new Error(\"HubSpot returned a different company\");\n  const metrics = body.properties;\n  if (\n    !metrics ||\n    !Object.hasOwn(metrics, \"lifecyclestage\") ||\n    !Object.hasOwn(metrics, \"hs_num_open_deals\") ||\n    (metrics.lifecyclestage !== null && typeof metrics.lifecyclestage !== \"string\")\n  )\n    throw new Error(\"HubSpot returned invalid company metrics\");\n  return success({\n    company_id: companyId,\n    lifecyclestage: metrics.lifecyclestage,\n    hs_num_open_deals: nonnegativeInteger(\n      metrics.hs_num_open_deals,\n      \"HubSpot open deal count\",\n      null,\n    ),\n    reason: \"matched\",\n  });\n}\n\nthrow new Error(\"Unknown campaign sync step\");\n"
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-hasCompany",
+      "name": "Primary company resolved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        -360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "sync-smartlead-campaign-analytics-to-sheets-hasCompany-test",
+              "leftValue": "={{ Boolean($json.company_id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-company",
+      "name": "Read company metrics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3520,
+        -450
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $json.company_id }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": false
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "properties",
+              "value": "lifecyclestage,hs_num_open_deals"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-result",
+      "name": "Validate company metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        -450
+      ],
+      "parameters": {
+        "jsCode": "const step = \"result\";\nconst names = {\n  manual: \"Test campaign sync\",\n  schedule: \"Refresh daily at midnight\",\n  list: \"List Smartlead campaigns\",\n  prepare: \"Validate campaigns\",\n  hasCampaigns: \"Campaigns available?\",\n  export: \"Export campaign leads\",\n  parse: \"Link CSV leads to campaigns\",\n  imports: \"Upsert campaigns and activity\",\n  stale: \"Find stale HubSpot activity\",\n  hasActivities: \"Activities available?\",\n  loop: \"Check one lead at a time\",\n  contact: \"Look up exact HubSpot contact\",\n  checkContact: \"Validate contact result\",\n  hasContact: \"Contact matched?\",\n  associations: \"Read company associations\",\n  choose: \"Select the primary company\",\n  hasCompany: \"Primary company resolved?\",\n  company: \"Read company metrics\",\n  result: \"Validate company metrics\",\n  outcome: \"Record this lead outcome\",\n  report: \"Calculate campaign report\",\n  sheet: \"Update campaign report\",\n};\nconst csvColumns = [\n  \"id\",\n  \"campaign_lead_map_id\",\n  \"status\",\n  \"category\",\n  \"is_interested\",\n  \"created_at\",\n  \"first_name\",\n  \"last_name\",\n  \"email\",\n  \"phone_number\",\n  \"company_name\",\n  \"website\",\n  \"location\",\n  \"custom_fields\",\n  \"linkedin_profile\",\n  \"company_url\",\n  \"is_unsubscribed\",\n  \"unsubscribed_client_id_map\",\n  \"last_email_sequence_sent\",\n  \"open_count\",\n  \"click_count\",\n  \"reply_count\",\n];\nfunction providerId(value, label) {\n  if (\n    (typeof value !== \"string\" && !Number.isSafeInteger(value)) ||\n    !/^[1-9]\\d*$/.test(String(value))\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return String(value);\n}\n\nfunction nonnegativeInteger(value, label, fallback) {\n  if (value == null || value === \"\") return fallback;\n  if (\n    !/^\\d+$/.test(String(value)) ||\n    !Number.isSafeInteger(Number(value)) ||\n    Number(value) > 2147483647\n  ) {\n    throw new Error(\"Invalid \" + label);\n  }\n  return Number(value);\n}\n\nfunction timestamp(value, label) {\n  if (typeof value !== \"string\" || !Number.isFinite(Date.parse(value)))\n    throw new Error(\"Invalid \" + label);\n  return value;\n}\n\nfunction readCsv(text) {\n  if (typeof text !== \"string\") throw new Error(\"Invalid Smartlead CSV response\");\n  text = text.replace(/^\\uFEFF/, \"\");\n  // The fixed source also consumed exports as a JSON envelope containing text.\n  if (text.trimStart().startsWith(\"{\")) {\n    const wrapped = JSON.parse(text);\n    if (typeof wrapped.data !== \"string\") throw new Error(\"Invalid Smartlead CSV envelope\");\n    text = wrapped.data.replace(/^\\uFEFF/, \"\");\n  }\n  const rows = [];\n  let row = [],\n    field = \"\",\n    quoted = false,\n    closed = false;\n  const finishField = () => {\n    row.push(field);\n    field = \"\";\n    closed = false;\n  };\n  const finishRow = () => {\n    finishField();\n    if (row.length !== 1 || row[0] !== \"\") rows.push(row);\n    row = [];\n  };\n  for (let i = 0; i < text.length; i++) {\n    const char = text[i];\n    if (quoted) {\n      if (char !== '\"') field += char;\n      else if (text[i + 1] === '\"') {\n        field += '\"';\n        i++;\n      } else {\n        quoted = false;\n        closed = true;\n      }\n    } else if (char === \",\") finishField();\n    else if (char === \"\\n\" || char === \"\\r\") {\n      if (char === \"\\r\" && text[i + 1] === \"\\n\") i++;\n      finishRow();\n    } else if (char === '\"' && field === \"\" && !closed) quoted = true;\n    else if (char === '\"' || closed) throw new Error(\"Invalid Smartlead CSV quoting\");\n    else field += char;\n  }\n  if (quoted) throw new Error(\"Unclosed Smartlead CSV field\");\n  if (field !== \"\" || row.length || closed) finishRow();\n  const header = rows.shift();\n  if (\n    !header ||\n    new Set(header).size !== header.length ||\n    csvColumns.some((key) => !header.includes(key))\n  ) {\n    throw new Error(\"Unexpected Smartlead CSV columns\");\n  }\n\n  return rows.map((values) => {\n    if (values.length !== header.length) throw new Error(\"Invalid Smartlead CSV column count\");\n    const data = Object.fromEntries(\n      csvColumns.map((key) => [key, values[header.indexOf(key)] || null]),\n    );\n    data.id = providerId(data.id, \"Smartlead lead ID\");\n    if (data.campaign_lead_map_id != null)\n      data.campaign_lead_map_id = providerId(\n        data.campaign_lead_map_id,\n        \"Smartlead campaign lead map ID\",\n      );\n    timestamp(data.created_at, \"Smartlead activity creation date\");\n    for (const key of [\"is_interested\", \"is_unsubscribed\"]) {\n      if (data[key] != null && ![\"true\", \"false\"].includes(data[key]))\n        throw new Error(\"Invalid Smartlead \" + key);\n      data[key] = data[key] === \"true\";\n    }\n    for (const key of [\"open_count\", \"click_count\", \"reply_count\"])\n      data[key] = nonnegativeInteger(data[key], key, 0);\n    data.last_email_sequence_sent = nonnegativeInteger(\n      data.last_email_sequence_sent,\n      \"last_email_sequence_sent\",\n      null,\n    );\n    for (const key of [\"custom_fields\", \"unsubscribed_client_id_map\"])\n      if (data[key] != null) data[key] = JSON.parse(data[key]);\n    data.email = data.email?.trim() || null;\n    data.website = data.email?.match(/^[^@\\s]+@([^@\\s]+)$/)?.[1]?.toLowerCase() ?? null;\n    return data;\n  });\n}\n\nif (step === \"prepare\") {\n  const { body } = $input.first().json;\n  if (!Array.isArray(body)) throw new Error(\"Smartlead did not return a campaign list\");\n  const seen = new Set();\n  const rows = body.map((campaign) => {\n    const id = providerId(campaign.id, \"Smartlead campaign ID\");\n    if (seen.has(id) || typeof campaign.status !== \"string\" || !campaign.status)\n      throw new Error(\"Invalid Smartlead campaign list\");\n    seen.add(id);\n    timestamp(campaign.created_at, \"Smartlead campaign creation date\");\n    timestamp(campaign.updated_at, \"Smartlead campaign update date\");\n    return { json: { ...campaign, id }, pairedItem: { item: 0 } };\n  });\n  return rows.length ? rows : [{ json: {}, pairedItem: { item: 0 } }];\n}\n\nif (step === \"parse\") {\n  const campaigns = [],\n    activities = [];\n  const now = new Date().toISOString();\n  const input = $input.all();\n  const prepared = $(names.prepare).all();\n  if (input.length !== prepared.length) throw new Error(\"A Smartlead campaign export is missing\");\n  const ids = new Set();\n  for (let index = 0; index < input.length; index++) {\n    const campaign = $(names.prepare).itemMatching(index).json;\n    if (ids.has(campaign.id)) throw new Error(\"Duplicate Smartlead campaign export\");\n    ids.add(campaign.id);\n    campaigns.push({ ...campaign, campaign_id: campaign.id, psg_last_update_timestamp: now });\n    const leads = new Set();\n    for (const lead of readCsv(input[index].json.data)) {\n      if (leads.has(lead.id)) throw new Error(\"Duplicate Smartlead lead ID in the same campaign\");\n      leads.add(lead.id);\n      activities.push({ ...lead, campaign_id: campaign.id, psg_last_update_timestmap: now });\n    }\n  }\n  return [\n    { json: { campaigns, activities }, pairedItem: input.map((item, index) => ({ item: index })) },\n  ];\n}\n\nconst input = $input.first().json;\nconst lead = $(names.loop).itemMatching(0).json;\nconst identity = { id: lead.id, campaign_id: lead.campaign_id };\nconst success = (json) => [{ json: { ...identity, ...json }, pairedItem: { item: 0 } }];\nif (step === \"checkContact\") {\n  if (input.statusCode === 404) return success({ reason: \"no_contact\" });\n  if (input.statusCode !== 200)\n    throw new Error(\"HubSpot contact read failed (\" + input.statusCode + \")\");\n  const email = input.body?.properties?.email;\n  if (\n    typeof email !== \"string\" ||\n    email.toLowerCase() !== lead.email.toLowerCase() ||\n    input.body.archived\n  ) {\n    throw new Error(\"HubSpot returned a different contact\");\n  }\n  return success({ contactId: providerId(input.body.id, \"HubSpot contact ID\") });\n}\n\nif (step === \"choose\") {\n  const { body } = input;\n  if (!Array.isArray(body?.results)) throw new Error(\"Invalid HubSpot association response\");\n  if (body.paging?.next) return success({ reason: \"association_page_limit\" });\n  const primaryIds = new Set();\n  for (const association of body.results) {\n    if (!Array.isArray(association.associationTypes))\n      throw new Error(\"Invalid HubSpot association types\");\n    if (\n      association.associationTypes.some(\n        (type) => type.category === \"HUBSPOT_DEFINED\" && type.typeId === 1,\n      )\n    ) {\n      primaryIds.add(providerId(association.toObjectId, \"HubSpot primary company ID\"));\n    }\n  }\n  if (primaryIds.size !== 1)\n    return success({ reason: primaryIds.size ? \"ambiguous_primary\" : \"no_primary\" });\n  return success({ company_id: [...primaryIds][0] });\n}\n\nif (step === \"result\") {\n  const companyId = $(names.choose).itemMatching(0).json.company_id;\n  const { body } = input;\n  if (!body || body.archived || providerId(body.id, \"HubSpot company ID\") !== companyId)\n    throw new Error(\"HubSpot returned a different company\");\n  const metrics = body.properties;\n  if (\n    !metrics ||\n    !Object.hasOwn(metrics, \"lifecyclestage\") ||\n    !Object.hasOwn(metrics, \"hs_num_open_deals\") ||\n    (metrics.lifecyclestage !== null && typeof metrics.lifecyclestage !== \"string\")\n  )\n    throw new Error(\"HubSpot returned invalid company metrics\");\n  return success({\n    company_id: companyId,\n    lifecyclestage: metrics.lifecyclestage,\n    hs_num_open_deals: nonnegativeInteger(\n      metrics.hs_num_open_deals,\n      \"HubSpot open deal count\",\n      null,\n    ),\n    reason: \"matched\",\n  });\n}\n\nthrow new Error(\"Unknown campaign sync step\");\n"
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-outcome",
+      "name": "Record this lead outcome",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3960,
+        -150
+      ],
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "WITH outcome AS (\n  SELECT * FROM jsonb_to_record($1::jsonb) AS o(\n    id bigint, campaign_id int, company_id bigint, lifecyclestage text, hs_num_open_deals int, reason text\n  )\n), checked AS (\n  UPDATE outbound_activities.ce_campaign_activity AS activity\n  SET hb_lifecyclestage_check_timestamp = NOW()\n  FROM outcome\n  WHERE activity.id = outcome.id AND activity.campaign_id = outcome.campaign_id\n  RETURNING activity.id\n), company AS (\n  INSERT INTO outbound_activities.hubspot (campaign_id, hubspot_company_id, lifecyclestage, hs_num_open_deals)\n  SELECT campaign_id, company_id, lifecyclestage, hs_num_open_deals\n  FROM outcome\n  WHERE company_id IS NOT NULL AND EXISTS (SELECT 1 FROM checked)\n  ON CONFLICT (campaign_id, hubspot_company_id) DO UPDATE\n  SET lifecyclestage = EXCLUDED.lifecyclestage, hs_num_open_deals = EXCLUDED.hs_num_open_deals\n  RETURNING hubspot_company_id\n)\nSELECT outcome.id::text, outcome.campaign_id::text, outcome.reason,\n       (SELECT count(*) FROM checked)::int AS checked,\n       (SELECT hubspot_company_id::text FROM company) AS company_id\nFROM outcome",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($json) }}",
+          "queryBatching": "independently"
+        }
+      }
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-report",
+      "name": "Calculate campaign report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4180,
+        0
+      ],
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT h.campaign_id::text AS campaign_id, c.status, c.name,\n  COUNT(DISTINCT h.hubspot_company_id)::int AS total_companies,\n  COUNT(*) FILTER (WHERE h.lifecyclestage = 'lead' AND h.hs_num_open_deals <> 0)::int AS lead_count,\n  COUNT(*) FILTER (WHERE h.lifecyclestage = 'marketingqualifiedlead' AND h.hs_num_open_deals <> 0)::int AS marketingqualifiedlead_count,\n  COUNT(*) FILTER (WHERE h.lifecyclestage = 'salesqualifiedlead' AND h.hs_num_open_deals <> 0)::int AS salesqualifiedlead_count,\n  COUNT(*) FILTER (WHERE h.lifecyclestage = 'opportunity' AND h.hs_num_open_deals <> 0)::int AS opportunity_count,\n  COUNT(*) FILTER (WHERE h.lifecyclestage = 'customer' AND h.hs_num_open_deals <> 0)::int AS customer_count,\n  COUNT(*) FILTER (WHERE h.lifecyclestage = '140669943' AND h.hs_num_open_deals <> 0)::int AS lifecyclestage_140669943_count,\n  COUNT(*) FILTER (WHERE h.lifecyclestage = '140669942' AND h.hs_num_open_deals <> 0)::int AS lifecyclestage_140669942_count\nFROM outbound_activities.hubspot h\nJOIN outbound_activities.ce_campaign c ON h.campaign_id = c.campaign_id\nGROUP BY h.campaign_id, c.status, c.name\nORDER BY h.campaign_id",
+        "options": {
+          "queryBatching": "independently"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "sync-smartlead-campaign-analytics-to-sheets-sheet",
+      "name": "Update campaign report",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4400,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "authentication": "oAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sheet1"
+        },
+        "columns": {
+          "value": {
+            "campaign_id": "={{ $json.campaign_id }}",
+            "status": "={{ $json.status }}",
+            "name": "={{ $json.name }}",
+            "total_companies": "={{ $json.total_companies }}",
+            "lead_count": "={{ $json.lead_count }}",
+            "marketingqualifiedlead_count": "={{ $json.marketingqualifiedlead_count }}",
+            "salesqualifiedlead_count": "={{ $json.salesqualifiedlead_count }}",
+            "opportunity_count": "={{ $json.opportunity_count }}",
+            "customer_count": "={{ $json.customer_count }}",
+            "lifecyclestage_140669943_count": "={{ $json.lifecyclestage_140669943_count }}",
+            "lifecyclestage_140669942_count": "={{ $json.lifecyclestage_140669942_count }}"
+          },
+          "matchingColumns": [
+            "campaign_id"
+          ],
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "id": "campaign_id",
+              "displayName": "campaign_id",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": true,
+              "defaultMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "total_companies",
+              "displayName": "total_companies",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "lead_count",
+              "displayName": "lead_count",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "marketingqualifiedlead_count",
+              "displayName": "marketingqualifiedlead_count",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "salesqualifiedlead_count",
+              "displayName": "salesqualifiedlead_count",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "opportunity_count",
+              "displayName": "opportunity_count",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "customer_count",
+              "displayName": "customer_count",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "lifecyclestage_140669943_count",
+              "displayName": "lifecyclestage_140669943_count",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            },
+            {
+              "id": "lifecyclestage_140669942_count",
+              "displayName": "lifecyclestage_140669942_count",
+              "type": "string",
+              "display": true,
+              "canBeUsedToMatch": false,
+              "defaultMatch": false
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Test campaign sync": {
+      "main": [
+        [
+          {
+            "node": "List Smartlead campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refresh daily at midnight": {
+      "main": [
+        [
+          {
+            "node": "List Smartlead campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Smartlead campaigns": {
+      "main": [
+        [
+          {
+            "node": "Validate campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate campaigns": {
+      "main": [
+        [
+          {
+            "node": "Campaigns available?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Campaigns available?": {
+      "main": [
+        [
+          {
+            "node": "Export campaign leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find stale HubSpot activity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export campaign leads": {
+      "main": [
+        [
+          {
+            "node": "Link CSV leads to campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Link CSV leads to campaigns": {
+      "main": [
+        [
+          {
+            "node": "Upsert campaigns and activity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert campaigns and activity": {
+      "main": [
+        [
+          {
+            "node": "Find stale HubSpot activity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find stale HubSpot activity": {
+      "main": [
+        [
+          {
+            "node": "Activities available?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Activities available?": {
+      "main": [
+        [
+          {
+            "node": "Check one lead at a time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calculate campaign report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check one lead at a time": {
+      "main": [
+        [
+          {
+            "node": "Calculate campaign report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Look up exact HubSpot contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up exact HubSpot contact": {
+      "main": [
+        [
+          {
+            "node": "Validate contact result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate contact result": {
+      "main": [
+        [
+          {
+            "node": "Contact matched?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contact matched?": {
+      "main": [
+        [
+          {
+            "node": "Read company associations",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record this lead outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read company associations": {
+      "main": [
+        [
+          {
+            "node": "Select the primary company",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select the primary company": {
+      "main": [
+        [
+          {
+            "node": "Primary company resolved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Primary company resolved?": {
+      "main": [
+        [
+          {
+            "node": "Read company metrics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record this lead outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read company metrics": {
+      "main": [
+        [
+          {
+            "node": "Validate company metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate company metrics": {
+      "main": [
+        [
+          {
+            "node": "Record this lead outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record this lead outcome": {
+      "main": [
+        [
+          {
+            "node": "Check one lead at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate campaign report": {
+      "main": [
+        [
+          {
+            "node": "Update campaign report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none"
+  },
+  "pinData": {}
+}
