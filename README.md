@@ -798,6 +798,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Telegram Daily Meeting List](workflows/telegram-daily-meeting-list/) - Send a morning Telegram summary of today’s Google Calendar meetings and guests.
 - [Create a Recall Meeting Transcription Bot](workflows/create-recall-meeting-transcription-bot/) - Start a Recall bot with live AssemblyAI transcription and save the meeting and bot ID in Supabase.
 - [Sync Jira Issues to Notion](workflows/sync-jira-issues-to-notion/) - Create, update, or archive the matching Notion page when a Jira Cloud issue changes.
+- [Baserow Releases RSS](workflows/baserow-releases-rss/) - Serve an RSS feed for the public Baserow release listing at a webhook URL.
 
 ## Content
 

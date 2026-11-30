@@ -1,0 +1,346 @@
+{
+  "name": "Baserow Releases RSS",
+  "nodes": [
+    {
+      "id": "baserow-releases-rss-manual",
+      "name": "Preview manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        -110
+      ]
+    },
+    {
+      "id": "baserow-releases-rss-hook",
+      "name": "Receive RSS request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "baserow-releases",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "position": [
+        0,
+        110
+      ]
+    },
+    {
+      "id": "baserow-releases-rss-fetch",
+      "name": "Fetch Baserow releases",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://baserow.io/blog/category/release",
+        "authentication": "none",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "body",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        240,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "baserow-releases-rss-page",
+      "name": "Check the release page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const body = $json.body;\nconst type = $json.headers?.[\"content-type\"] ?? \"\";\nconst html =\n  $json.statusCode === 200 &&\n  /^text\\/html\\b/i.test(type) &&\n  typeof body === \"string\" &&\n  body.length <= 1024 * 1024\n    ? body\n    : \"\";\nreturn { json: { html } };\n"
+      },
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": "baserow-releases-rss-cards",
+      "name": "Extract release cards",
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "sourceData": "json",
+        "dataPropertyName": "html",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "cards",
+              "cssSelector": "a.saas-blog-card",
+              "returnValue": "html",
+              "returnArray": true
+            },
+            {
+              "key": "links",
+              "cssSelector": "a.saas-blog-card",
+              "returnValue": "attribute",
+              "attribute": "href",
+              "returnArray": true
+            }
+          ]
+        },
+        "options": {
+          "trimValues": true,
+          "cleanUpText": true
+        }
+      },
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "id": "baserow-releases-rss-split",
+      "name": "Pair each card with its link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const { cards, links } = $input.first().json;\nif (\n  !Array.isArray(cards) ||\n  !Array.isArray(links) ||\n  !cards.length ||\n  cards.length !== links.length\n) {\n  return [{ json: { html: \"\", link: null }, pairedItem: { item: 0 } }];\n}\nreturn cards.map((html, index) => ({\n  json: { html, link: links[index] },\n  pairedItem: { item: 0 },\n}));\n"
+      },
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "id": "baserow-releases-rss-fields",
+      "name": "Extract release fields",
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "sourceData": "json",
+        "dataPropertyName": "html",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "title",
+              "cssSelector": ".saas-blog-card__title",
+              "returnValue": "text"
+            },
+            {
+              "key": "description",
+              "cssSelector": ".saas-blog-card__description",
+              "returnValue": "text"
+            },
+            {
+              "key": "date",
+              "cssSelector": ".saas-blog-card__date",
+              "returnValue": "text"
+            }
+          ]
+        },
+        "options": {
+          "trimValues": true,
+          "cleanUpText": true
+        }
+      },
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "id": "baserow-releases-rss-feed",
+      "name": "Build the RSS response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function releaseFeed(fields, cards) {\n  const unavailable = {\n    status: 502,\n    contentType: \"text/plain; charset=utf-8\",\n    body: \"Baserow releases are temporarily unavailable.\",\n  };\n  if (!fields.length || fields.length !== cards.length) return unavailable;\n  const origin = \"https://baserow.io\";\n  const months = [\n    \"January\",\n    \"February\",\n    \"March\",\n    \"April\",\n    \"May\",\n    \"June\",\n    \"July\",\n    \"August\",\n    \"September\",\n    \"October\",\n    \"November\",\n    \"December\",\n  ];\n  const date = (value) => {\n    const parsed =\n      typeof value === \"string\" && /^([A-Za-z]+)\\s+(\\d{1,2}),\\s+(\\d{4})$/.exec(value.trim());\n    if (!parsed) return null;\n    const day = Number(parsed[2]),\n      year = Number(parsed[3]),\n      month = months.indexOf(parsed[1]);\n    const valueDate = new Date(Date.UTC(year, month, day));\n    return month >= 0 &&\n      valueDate.getUTCFullYear() === year &&\n      valueDate.getUTCMonth() === month &&\n      valueDate.getUTCDate() === day\n      ? valueDate.toUTCString()\n      : null;\n  };\n  const escape = (value) =>\n    value\n      .replace(/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\ufffe\\uffff]/g, \"\")\n      .replace(\n        /[&<>\"']/g,\n        (char) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&apos;\" })[char],\n      );\n  const items = [];\n  const seen = new Set();\n  for (const [index, field] of fields.entries()) {\n    const href = cards[index]?.link;\n    const path =\n      typeof href === \"string\" && href.startsWith(origin + \"/\") ? href.slice(origin.length) : href;\n    const published = date(field.date);\n    if (\n      typeof path !== \"string\" ||\n      !/^\\/blog\\/[a-z0-9-]+\\/?$/i.test(path) ||\n      typeof field.title !== \"string\" ||\n      !field.title.trim() ||\n      !published\n    )\n      return unavailable;\n    const link = origin + path.replace(/\\/$/, \"\");\n    if (seen.has(link)) continue;\n    seen.add(link);\n    const description = typeof field.description === \"string\" ? field.description.trim() : \"\";\n    items.push(\n      [\n        \"<item>\",\n        \"<title>\" + escape(field.title.trim()) + \"</title>\",\n        \"<link>\" + escape(link) + \"</link>\",\n        '<guid isPermaLink=\"true\">' + escape(link) + \"</guid>\",\n        \"<description>\" + escape(description) + \"</description>\",\n        \"<pubDate>\" + published + \"</pubDate>\",\n        \"</item>\",\n      ].join(\"\\n\"),\n    );\n  }\n  const body = [\n    '<?xml version=\"1.0\" encoding=\"UTF-8\"?>',\n    '<rss version=\"2.0\">',\n    \"<channel>\",\n    \"<title>Baserow Releases</title>\",\n    \"<link>\" + origin + \"/blog/category/release</link>\",\n    \"<description>Latest release posts from Baserow.</description>\",\n    ...items,\n    \"</channel>\",\n    \"</rss>\",\n  ].join(\"\\n\");\n  return { status: 200, contentType: \"application/xml; charset=utf-8\", body };\n}\nconst items = $input.all();\nconst paired = items.map((_, index) => $(\"Pair each card with its link\").itemMatching(index).json);\nconst result = releaseFeed(\n  items.map((item) => item.json),\n  paired,\n);\nreturn [{ json: { ...result, isWebhook: $(\"Receive RSS request\").isExecuted } }];\n"
+      },
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "id": "baserow-releases-rss-requested",
+      "name": "Is this an RSS request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "respond",
+              "leftValue": "={{ $json.isWebhook }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "id": "baserow-releases-rss-respond",
+      "name": "Return the RSS response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "={{ $json.contentType }}"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        1920,
+        -60
+      ]
+    }
+  ],
+  "connections": {
+    "Preview manually": {
+      "main": [
+        [
+          {
+            "node": "Fetch Baserow releases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive RSS request": {
+      "main": [
+        [
+          {
+            "node": "Fetch Baserow releases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Baserow releases": {
+      "main": [
+        [
+          {
+            "node": "Check the release page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the release page": {
+      "main": [
+        [
+          {
+            "node": "Extract release cards",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract release cards": {
+      "main": [
+        [
+          {
+            "node": "Pair each card with its link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pair each card with its link": {
+      "main": [
+        [
+          {
+            "node": "Extract release fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract release fields": {
+      "main": [
+        [
+          {
+            "node": "Build the RSS response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build the RSS response": {
+      "main": [
+        [
+          {
+            "node": "Is this an RSS request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this an RSS request?": {
+      "main": [
+        [
+          {
+            "node": "Return the RSS response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
