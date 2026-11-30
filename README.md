@@ -173,6 +173,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Qualify Contact Form Leads with Hunter and MadKudu](workflows/qualify-contact-form-leads/) - Verify a business email, check its MadKudu customer fit, and alert an internal recipient in Gmail when the score clears your threshold.
 - [Classify Lemlist Email Replies](workflows/classify-lemlist-email-replies/) - Classify campaign email replies, alert Slack, and update the matching Lemlist lead when appropriate.
 - [Alert Slack When a New HubSpot Company Site Is Unavailable](workflows/alert-slack-when-a-new-hubspot-company-site-is-unavailable/) - Check the HTTPS domain on each new HubSpot company and notify one Slack channel if the check fails.
+- [Route ERPNext Website Inquiries](workflows/route-erpnext-website-inquiries/) - Read eligible website leads, match the inquiry to the company directory, and notify responsible staff in Outlook.
 
 ## Operations
 
