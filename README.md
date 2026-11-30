@@ -1177,6 +1177,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Synthesize Audio from a Webhook](workflows/synthesize-audio-from-a-webhook/) - Turn submitted text into a downloadable MP3 and return it in the same POST response.
 - [Summarize a YouTube Video from a Form](workflows/summarize-youtube-video-from-form/) - Submit a YouTube link and summarize its available captions with OpenAI.
 - [Summarize YouTube Captions from a Link](workflows/summarize-youtube-captions-from-link/) - Submit a YouTube link and summarize its available captions with OpenAI.
+- [Email a Podcast Digest with Wikipedia](workflows/email-podcast-digest-with-wikipedia/) - Summarize a supplied podcast transcript, research its topics in Wikipedia and send one HTML digest with discussion questions.
 
 ## Recruiting
 
