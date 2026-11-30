@@ -784,6 +784,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Send Readwise Reader Articles to Telegram](workflows/send-readwise-reader-articles-to-telegram/) - Check Readwise Reader every ten minutes and send updated articles without child documents to one Telegram chat.
 - [Get National Weather Service Forecasts in Slack](workflows/get-nws-forecasts-in-slack/) - Run /weather in Slack to look up a U.S. city and post its National Weather Service forecast in the conversation.
 - [Append Webflow Form Submissions to Google Sheets](workflows/append-webflow-form-submissions-to-google-sheets/) - Record each signed Webflow form submission in Google Sheets, with its submitted fields and date.
+- [Receive New Acuity Appointments](workflows/receive-acuity-booked-appointments/) - Verify Acuity Scheduling callbacks for new bookings and return the matching appointment details in n8n.
 
 ## Content
 
