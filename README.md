@@ -773,6 +773,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Email Voice Reminders for Calendar Appointments](workflows/email-voice-reminders-for-calendar-appointments/) - Send each upcoming Google Calendar appointment’s first attendee a personalized Gmail reminder with an MP3.
 - [Transcribe Drive Audio into Notion Summaries](workflows/transcribe-drive-audio-to-notion-summaries/) - Turn new recordings in a private Google Drive folder into titled summary pages in Notion.
 - [Audit Gmail Payment Rails in Sheets](workflows/audit-gmail-payment-rails-in-sheets/) - Review payment-related Gmail receipts across seven rails and record the available evidence in Google Sheets.
+- [Download Rendered HTML as a PDF](workflows/download-rendered-html-as-pdf/) - Open a GET webhook URL to render configured HTML with CustomJS and receive the PDF in the same response.
 
 ## Content
 

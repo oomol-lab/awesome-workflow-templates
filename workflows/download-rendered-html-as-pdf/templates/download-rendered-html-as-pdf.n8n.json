@@ -1,0 +1,144 @@
+{
+  "name": "Download Rendered HTML as a PDF",
+  "active": false,
+  "nodes": [
+    {
+      "id": "download-rendered-html-as-pdf-hook",
+      "name": "Receive the PDF request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        240
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "download-rendered-pdf",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "download-rendered-html-as-pdf-render",
+      "name": "Render the PDF in CustomJS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        230,
+        240
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://e.customjs.io/html2pdf",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"input\": {\n    \"html\": \"<h1>Hello CustomJS!</h1>\\n<h2>CustomJS provides the missing toolset for your no-code projects</h2>\"\n  }\n}",
+        "options": {
+          "timeout": 45000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "download-rendered-html-as-pdf-check",
+      "name": "Validate the PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function confirmPdf(status, bytes, mediaType) {\n  const mime = String(mediaType ?? \"\")\n    .split(\";\", 1)[0]\n    .trim()\n    .toLowerCase();\n  const prefix = String.fromCharCode(...bytes.subarray(0, 5));\n  const tail = String.fromCharCode(...bytes.subarray(-2048)).trimEnd();\n  if (\n    status !== 200 ||\n    ![\"application/pdf\", \"application/octet-stream\"].includes(mime) ||\n    bytes.length > 10 * 1024 * 1024 ||\n    prefix !== \"%PDF-\" ||\n    !tail.endsWith(\"%%EOF\")\n  ) {\n    throw new Error(\"CustomJS did not return a complete PDF of up to 10 MiB.\");\n  }\n}\nconst item = $input.first();\nconst bytes = await helpers.getBinaryDataBuffer(0, \"data\");\nconfirmPdf(item.json.statusCode, bytes, item.binary.data.mimeType);\nreturn [\n  {\n    json: {},\n    binary: {\n      data: { ...item.binary.data, fileName: \"document.pdf\", mimeType: \"application/pdf\" },\n    },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      }
+    },
+    {
+      "id": "download-rendered-html-as-pdf-reply",
+      "name": "Return the PDF download",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        690,
+        240
+      ],
+      "parameters": {
+        "respondWith": "binary",
+        "responseDataSource": "set",
+        "inputFieldName": "data",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/pdf"
+              },
+              {
+                "name": "Content-Disposition",
+                "value": "attachment; filename=\"document.pdf\""
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Receive the PDF request": {
+      "main": [
+        [
+          {
+            "node": "Render the PDF in CustomJS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render the PDF in CustomJS": {
+      "main": [
+        [
+          {
+            "node": "Validate the PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate the PDF": {
+      "main": [
+        [
+          {
+            "node": "Return the PDF download",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "pinData": {}
+}
