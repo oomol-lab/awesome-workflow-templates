@@ -1,0 +1,239 @@
+{
+  "name": "Flag Duplicate Files in Google Drive",
+  "nodes": [
+    {
+      "id": "flag-duplicate-files-in-google-drive-trigger",
+      "name": "Watch one Drive folder",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "flag-duplicate-files-in-google-drive-settings",
+      "name": "Set folder and duplicate policy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        204,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function folderQuery(folderId, keep, mode) {\n  if (\n    !/^[\\w-]{2,512}$/.test(folderId) ||\n    folderId === \"YOUR_DRIVE_FOLDER_ID\" ||\n    folderId === \"root\"\n  ) {\n    throw Error(\"Enter the ID of one specific My Drive folder.\");\n  }\n  if (![\"first\", \"last\"].includes(keep) || ![\"flag\", \"trash\"].includes(mode)) {\n    throw Error(\"Set keep to first or last and mode to flag or trash.\");\n  }\n  return `'${folderId}' in parents and trashed = false`;\n}\n\nconst settings = { folderId: \"YOUR_DRIVE_FOLDER_ID\", keep: \"last\", mode: \"flag\" };\nconst q = folderQuery(settings.folderId, settings.keep, settings.mode);\nconst now = Date.parse($input.first().json.timestamp);\nif (!Number.isFinite(now)) throw Error(\"Schedule did not supply a timestamp.\");\nconst state = $getWorkflowStaticData(\"global\"),\n  key = \"created:\" + settings.folderId;\nconst after = state[key];\nif (typeof after !== \"number\") {\n  state[key] = now;\n  return [];\n}\nif (now <= after) return [];\nreturn [{ json: { ...settings, key, q, after, now } }];\n"
+      }
+    },
+    {
+      "id": "flag-duplicate-files-in-google-drive-list",
+      "name": "List the folder page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        408,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.q }}"
+            },
+            {
+              "name": "fields",
+              "value": "nextPageToken,incompleteSearch,files(id,name,mimeType,createdTime,parents,owners(emailAddress),md5Checksum)"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body?.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.nextPageToken }}",
+              "limitPagesFetched": true,
+              "maxRequests": 20,
+              "requestInterval": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "flag-duplicate-files-in-google-drive-plan",
+      "name": "Plan duplicate changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        612,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function readDrivePage(status, body) {\n  if (\n    status !== 200 ||\n    !Array.isArray(body?.files) ||\n    body.incompleteSearch === true ||\n    (body.nextPageToken !== undefined &&\n      (typeof body.nextPageToken !== \"string\" || !body.nextPageToken))\n  ) {\n    throw Error(\"Drive did not return a complete folder page. No files changed.\");\n  }\n  return body;\n}\n\nfunction folderDuplicates(files, activeIds, folderId, keep, mode) {\n  const owner = (file) => file.owners?.[0]?.emailAddress?.toLowerCase();\n  const entries = new Map();\n  for (const file of files) {\n    if (!file?.parents?.includes(folderId) || file.trashed === true) continue;\n    if (typeof file.id !== \"string\" || !/^[\\w-]+$/.test(file.id) || entries.has(file.id)) {\n      throw Error(\"The folder listing changed while it was being read. No files changed.\");\n    }\n    entries.set(file.id, file);\n  }\n  const activeOwners = new Set(activeIds.map((id) => owner(entries.get(id) ?? {})).filter(Boolean));\n  const eligible = [...entries.values()].filter(\n    (file) =>\n      activeOwners.has(owner(file)) &&\n      typeof file.mimeType === \"string\" &&\n      !file.mimeType.startsWith(\"application/vnd.google-apps\") &&\n      /^[a-f0-9]{32}$/i.test(file.md5Checksum ?? \"\"),\n  );\n  if (\n    eligible.some(\n      (file) => !Number.isFinite(Date.parse(file.createdTime)) || typeof file.name !== \"string\",\n    )\n  ) {\n    throw Error(\"Drive omitted a duplicate candidate’s creation time or name. No files changed.\");\n  }\n  eligible.sort((a, b) => {\n    const byTime = Date.parse(a.createdTime) - Date.parse(b.createdTime);\n    if (byTime) return keep === \"first\" ? byTime : -byTime;\n    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;\n  });\n  const plan = [];\n  const seen = new Map();\n  for (const file of eligible) {\n    const key = JSON.stringify([owner(file), file.md5Checksum]);\n    const retainedId = seen.get(key);\n    if (!retainedId) {\n      seen.set(key, file.id);\n    } else if (mode === \"trash\" || !file.name.startsWith(\"DUPLICATE-\")) {\n      plan.push({\n        fileId: file.id,\n        retainedId,\n        patch: mode === \"trash\" ? { trashed: true } : { name: \"DUPLICATE-\" + file.name },\n      });\n    }\n  }\n  return plan;\n}\n\nconst run = $(\"Set folder and duplicate policy\").first().json;\nconst pages = $input.all().map(({ json }) => readDrivePage(json.statusCode, json.body));\nif (!pages.length || pages.at(-1).nextPageToken)\n  throw Error(\"The Drive listing was incomplete. No files changed.\");\nconst files = pages.flatMap((page) => page.files);\nconst activeIds = files\n  .filter((file) => {\n    const created = Date.parse(file.createdTime);\n    return (\n      created > run.after &&\n      created <= run.now &&\n      file.mimeType !== \"application/vnd.google-apps.folder\"\n    );\n  })\n  .map((file) => file.id);\nconst plan = folderDuplicates(files, activeIds, run.folderId, run.keep, run.mode);\nif (!plan.length) $getWorkflowStaticData(\"global\")[run.key] = run.now;\nreturn plan.map((item) => ({ json: item }));\n"
+      }
+    },
+    {
+      "id": "flag-duplicate-files-in-google-drive-write",
+      "name": "Apply the Drive change",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        816,
+        180
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ \"https://www.googleapis.com/drive/v3/files/\" + $json.fileId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "id,name,trashed"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.patch }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "flag-duplicate-files-in-google-drive-confirm",
+      "name": "Confirm Drive change",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function confirmDriveChange(status, receipt, planned) {\n  if (\n    status !== 200 ||\n    receipt?.id !== planned.fileId ||\n    Object.entries(planned.patch).some(([field, value]) => receipt[field] !== value)\n  ) {\n    throw Error(\n      \"Drive did not confirm the requested change. Check the folder and Trash before repeating it.\",\n    );\n  }\n  return { id: receipt.id, retainedId: planned.retainedId, ...planned.patch };\n}\n\nconst run = $(\"Set folder and duplicate policy\").first().json;\nconst planned = $(\"Plan duplicate changes\").all();\nconst result = $input.all().map(({ json, pairedItem }) => {\n  const entry = planned[pairedItem?.item]?.json;\n  if (!entry) throw Error(\"Drive returned an unassociated change receipt.\");\n  return { json: confirmDriveChange(json.statusCode, json.body, entry), pairedItem };\n});\n$getWorkflowStaticData(\"global\")[run.key] = run.now;\nreturn result;\n"
+      }
+    }
+  ],
+  "connections": {
+    "Watch one Drive folder": {
+      "main": [
+        [
+          {
+            "node": "Set folder and duplicate policy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set folder and duplicate policy": {
+      "main": [
+        [
+          {
+            "node": "List the folder page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List the folder page": {
+      "main": [
+        [
+          {
+            "node": "Plan duplicate changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan duplicate changes": {
+      "main": [
+        [
+          {
+            "node": "Apply the Drive change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply the Drive change": {
+      "main": [
+        [
+          {
+            "node": "Confirm Drive change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

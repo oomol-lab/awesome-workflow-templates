@@ -800,6 +800,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Create a Recall Meeting Transcription Bot](workflows/create-recall-meeting-transcription-bot/) - Start a Recall bot with live AssemblyAI transcription and save the meeting and bot ID in Supabase.
 - [Sync Jira Issues to Notion](workflows/sync-jira-issues-to-notion/) - Create, update, or archive the matching Notion page when a Jira Cloud issue changes.
 - [Baserow Releases RSS](workflows/baserow-releases-rss/) - Serve an RSS feed for the public Baserow release listing at a webhook URL.
+- [Flag Duplicate Files in Google Drive](workflows/flag-duplicate-files-in-google-drive/) - Watch a Google Drive folder for new files and flag or trash byte-identical copies owned by the same person.
 
 ## Content
 
