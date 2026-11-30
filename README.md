@@ -380,6 +380,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Welcome Captured Leads](workflows/welcome-captured-leads/) - Back up opted-in form leads to Google Sheets, create their FluentCRM contacts, and send a welcome email and WhatsApp template.
 - [Draft Social Content to Google Drive](workflows/draft-social-content-to-drive/) - Call this workflow to research a brief, draft for a selected social platform, and save the text and image for review.
 - [Approve and Publish Social Drafts](workflows/approve-and-publish-social-drafts/) - Review a Google Drive draft by email before publishing to X, Instagram, Facebook, or LinkedIn.
+- [Sync Jotform Webinar Registrations to KlickTipp](workflows/sync-jotform-webinar-registrations-to-klicktipp/) - Subscribe webinar registrants in KlickTipp and apply tags for their webinar, start time and reminder interval.
 
 ## Support
 

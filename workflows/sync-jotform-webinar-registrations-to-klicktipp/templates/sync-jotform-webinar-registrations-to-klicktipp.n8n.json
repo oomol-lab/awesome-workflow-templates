@@ -1,0 +1,471 @@
+{
+  "name": "Sync Jotform Webinar Registrations to KlickTipp",
+  "nodes": [
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-hook",
+      "name": "Receive the webinar booking",
+      "type": "n8n-nodes-base.jotFormTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {
+        "form": "YOUR_JOTFORM_ID",
+        "resolveData": false,
+        "onlyAnswers": false
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-prepare",
+      "name": "Verify the booking and map fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const domain = \"api.jotform.com\";\nif (![\"api.jotform.com\", \"eu-api.jotform.com\", \"hipaa-api.jotform.com\"].includes(domain))\n  throw new Error(\"Choose a Jotform API region.\");\nconst event = $input.first().json;\nconst configuredForm = $(\"Receive the webinar booking\").params.form;\nif (\n  !/^[1-9][0-9]{0,39}$/.test(event.submissionID ?? \"\") ||\n  !/^[1-9][0-9]{0,39}$/.test(configuredForm ?? \"\") ||\n  event.formID !== configuredForm\n)\n  throw new Error(\"The callback does not identify the configured Jotform submission.\");\nreturn [\n  {\n    json: {\n      submissionId: event.submissionID,\n      formId: configuredForm,\n      url: \"https://\" + domain + \"/submission/\" + event.submissionID,\n    },\n  },\n];\n"
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-read",
+      "name": "Read the original Jotform submission",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-map",
+      "name": "Map the Jotform answers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function webinarRegistration(submission, submissionId, formId, config) {\n  const digits = /^[1-9][0-9]{0,39}$/;\n  if (\n    !digits.test(submissionId) ||\n    !digits.test(formId) ||\n    submission?.id !== submissionId ||\n    submission.form_id !== formId ||\n    (submission.status != null && submission.status !== \"ACTIVE\")\n  ) {\n    throw new Error(\"Jotform did not confirm an active submission for the selected form.\");\n  }\n  if (\n    !/^[1-9][0-9]*$/.test(config.optInProcessId) ||\n    !Number.isSafeInteger(Number(config.optInProcessId))\n  ) {\n    throw new Error(\"Configure the approved KlickTipp opt-in process ID.\");\n  }\n  const custom = Object.values(config.fields);\n  if (\n    custom.length !== 6 ||\n    new Set(custom).size !== custom.length ||\n    custom.some((id) => !/^field[1-9][0-9]*$/.test(id))\n  ) {\n    throw new Error(\"Configure six distinct KlickTipp custom field IDs.\");\n  }\n  const questions = Object.values(submission.answers ?? {});\n  const field = (name) => {\n    const matches = questions.filter((question) => question?.text === config.labels[name]);\n    if (matches.length > 1) throw new Error(\"Each configured Jotform field label must be unique.\");\n    return matches[0]?.answer;\n  };\n  const str = (value) => (typeof value === \"string\" ? value.trim() : \"\");\n  const email = str(field(\"email\"));\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {\n    throw new Error(\"The booking needs a valid participant email address.\");\n  }\n  const webinar = str(field(\"webinar\"));\n  const slot = str(field(\"slot\"));\n  const reminder = str(field(\"reminder\"));\n  if ([webinar, slot, reminder].some((name) => !name || name.length > 255 || /[\\r\\n]/.test(name))) {\n    throw new Error(\"Choose one webinar, start time and reminder interval.\");\n  }\n  const seconds = (date, time, offset) => {\n    const dt = new Date(date + \"T\" + time + \":00Z\");\n    if (!Number.isFinite(dt.getTime()) || dt.toISOString().slice(0, 16) !== date + \"T\" + time) {\n      throw new Error(\"The booking contains an invalid date or time.\");\n    }\n    return String(dt.getTime() / 1000 - offset);\n  };\n  const start = /^(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})$/.exec(slot);\n  if (!start) throw new Error(\"Use YYYY-MM-DD HH:mm for the webinar start choice.\");\n  const name = field(\"name\");\n  const fields = {\n    [config.fields.start]: seconds(start[1], start[2], 3600),\n    [config.fields.webinar]: webinar,\n    [config.fields.reminder]: reminder,\n  };\n  if (str(name?.first)) fields.fieldFirstName = str(name.first);\n  if (str(name?.last)) fields.fieldLastName = str(name.last);\n  const birth = field(\"birthday\");\n  if (birth != null && birth !== \"\") {\n    const date =\n      typeof birth === \"object\"\n        ? `${birth.year}-${String(birth.month).padStart(2, \"0\")}-${String(birth.day).padStart(2, \"0\")}`\n        : str(birth);\n    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) throw new Error(\"Use a valid birthday date.\");\n    fields.fieldBirthday = seconds(date, \"00:00\", 0);\n  }\n  const profile = str(field(\"profile\"));\n  if (profile)\n    fields[config.fields.profile] = /^https?:\\/\\/[a-z0-9.-]+(?::\\d+)?(?:[/?#][^\\s]*)?$/i.test(\n      profile,\n    )\n      ? profile\n      : \"https://example.invalid/invalid-profile-url\";\n  const experience = field(\"experience\");\n  if (experience != null && experience !== \"\") {\n    const years = /^(\\d{1,3})(?:[.,](\\d{1,2}))?$/.exec(String(experience).trim());\n    if (!years)\n      throw new Error(\"Use a non-negative work experience value with up to two decimals.\");\n    fields[config.fields.experience] = String(\n      Number(years[1]) * 100 + Number((years[2] ?? \"\").padEnd(2, \"0\")),\n    );\n  }\n  const questionsOrNotes = str(field(\"questions\"));\n  if (questionsOrNotes) fields[config.fields.questions] = questionsOrNotes;\n  const phone = field(\"phone\");\n  const rawNumber = str(phone?.full ?? phone);\n  const smsnumber = rawNumber.replace(/^\\+/, \"00\").replace(/[^0-9]/g, \"\");\n  if (rawNumber && !/^00[1-9][0-9]{4,14}$/.test(smsnumber)) {\n    throw new Error(\"Provide the phone number with an international prefix.\");\n  }\n  return {\n    submissionId,\n    formId,\n    tags: [...new Set([webinar, slot, reminder])],\n    subscriber: {\n      email,\n      listid: Number(config.optInProcessId),\n      fields,\n      ...(smsnumber ? { smsnumber } : {}),\n    },\n  };\n}\nfunction bodyOf(response) {\n  if (response?.statusCode !== 200) throw new Error(\"The API request did not return HTTP 200.\");\n  return response.body;\n}\nconst config = {\n  optInProcessId: \"YOUR_KLICKTIPP_OPT_IN_PROCESS_ID\",\n  labels: {\n    email: \"Email\",\n    name: \"Name\",\n    phone: \"Mobilrufnummer\",\n    birthday: \"Geburtstag\",\n    profile: \"LinkedIn Profil Link/URL (ACHTUNG keine Formatprüfung bei Eingabe)\",\n    experience: \"Berufserfahrung in Jahren\",\n    slot: \"Termin Auswahl:\",\n    questions:\n      \"Bitte lassen Sie uns wissen, wenn Sie vor dem Webinar Fragen/Hinweise an unsere Referenten haben.\",\n    webinar: \"Webinar Auswahl:\",\n    reminder: \"In welchem Intervall möchtest Du erinnert werden?\",\n  },\n  fields: {\n    profile: \"fieldYOUR_LINKEDIN_ID\",\n    experience: \"fieldYOUR_EXPERIENCE_ID\",\n    start: \"fieldYOUR_START_ID\",\n    questions: \"fieldYOUR_QUESTIONS_ID\",\n    webinar: \"fieldYOUR_WEBINAR_ID\",\n    reminder: \"fieldYOUR_REMINDER_ID\",\n  },\n};\nconst input = $(\"Verify the booking and map fields\").first().json;\nconst data = bodyOf($input.first().json);\nif (data?.responseCode !== 200) throw new Error(\"Jotform did not confirm the submission lookup.\");\nreturn [{ json: webinarRegistration(data.content, input.submissionId, input.formId, config) }];\n"
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-subscribe",
+      "name": "Subscribe the registrant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.klicktipp.com/subscriber",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "klickTippApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.subscriber }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-confirm",
+      "name": "Confirm the subscriber",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function klickTippId(value) {\n  const id = Number(value);\n  if (!/^[1-9][0-9]*$/.test(String(value)) || !Number.isSafeInteger(id)) {\n    throw new Error(\"KlickTipp returned an invalid identifier.\");\n  }\n  return id;\n}\nfunction confirmWebinarSubscriber(registration, result) {\n  const expected = registration.subscriber.email.toLowerCase();\n  if (typeof result?.email !== \"string\" || result.email.toLowerCase() !== expected) {\n    throw new Error(\"KlickTipp did not confirm the same subscriber email.\");\n  }\n  return klickTippId(result.id);\n}\nfunction bodyOf(response) {\n  if (response?.statusCode !== 200) throw new Error(\"The API request did not return HTTP 200.\");\n  return response.body;\n}\nreturn [\n  {\n    json: {\n      subscriberId: confirmWebinarSubscriber(\n        $(\"Map the Jotform answers\").first().json,\n        bodyOf($input.first().json),\n      ),\n    },\n  },\n];\n"
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-list",
+      "name": "List existing KlickTipp tags",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.klicktipp.com/tag",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "klickTippApi",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-plan",
+      "name": "Resolve the webinar preferences",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function klickTippId(value) {\n  const id = Number(value);\n  if (!/^[1-9][0-9]*$/.test(String(value)) || !Number.isSafeInteger(id)) {\n    throw new Error(\"KlickTipp returned an invalid identifier.\");\n  }\n  return id;\n}\nfunction planWebinarTags(names, index) {\n  if (!index || typeof index !== \"object\" || (Array.isArray(index) && index.length !== 0)) {\n    throw new Error(\"KlickTipp did not return the tag directory.\");\n  }\n  const byName = new Map();\n  for (const [id, name] of Object.entries(index)) {\n    if (typeof name !== \"string\") throw new Error(\"KlickTipp returned an invalid tag name.\");\n    if (names.includes(name)) {\n      if (byName.has(name))\n        throw new Error(\"More than one KlickTipp tag has the same preference name.\");\n      byName.set(name, klickTippId(id));\n    }\n  }\n  return names.map((name) => ({ name, id: byName.get(name) ?? null }));\n}\nfunction bodyOf(response) {\n  if (response?.statusCode !== 200) throw new Error(\"The API request did not return HTTP 200.\");\n  return response.body;\n}\n\nconst plan = planWebinarTags(\n  $(\"Map the Jotform answers\").first().json.tags,\n  bodyOf($input.first().json),\n);\nreturn [{ json: { plan, missing: plan.some((tag) => tag.id === null) } }];\n"
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-gate",
+      "name": "Are any preference tags missing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sync-jotform-webinar-registrations-to-klicktipp-missing",
+              "leftValue": "={{ $json.missing }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-expand",
+      "name": "Prepare the missing preferences",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input\n  .first()\n  .json.plan.filter((tag) => tag.id === null)\n  .map((tag) => ({ json: { name: tag.name }, pairedItem: { item: 0 } }));\n"
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-create",
+      "name": "Create missing KlickTipp tags",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        360
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.klicktipp.com/tag",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "klickTippApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {name:$json.name} }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-collect",
+      "name": "Collect the confirmed preference IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function klickTippId(value) {\n  const id = Number(value);\n  if (!/^[1-9][0-9]*$/.test(String(value)) || !Number.isSafeInteger(id)) {\n    throw new Error(\"KlickTipp returned an invalid identifier.\");\n  }\n  return id;\n}\nfunction confirmedTagId(response) {\n  if (!Array.isArray(response) || response.length !== 1) {\n    throw new Error(\"KlickTipp did not confirm the new tag ID.\");\n  }\n  return klickTippId(response[0]);\n}\nfunction bodyOf(response) {\n  if (response?.statusCode !== 200) throw new Error(\"The API request did not return HTTP 200.\");\n  return response.body;\n}\n\nconst { plan, missing } = $(\"Resolve the webinar preferences\").first().json,\n  found = new Map();\nif (missing) {\n  const incoming = $input.all();\n  for (let i = 0; i < incoming.length; i++) {\n    const name = $(\"Prepare the missing preferences\").itemMatching(i).json.name;\n    if (found.has(name)) throw new Error(\"KlickTipp returned duplicate tag creation receipts.\");\n    found.set(name, confirmedTagId(bodyOf(incoming[i].json)));\n  }\n}\nconst tagIds = plan.map((tag) => tag.id ?? found.get(tag.name));\nif (tagIds.some((id) => id === undefined) || new Set(tagIds).size !== tagIds.length)\n  throw new Error(\"KlickTipp did not confirm each preference tag.\");\nreturn [{ json: { tagIds } }];\n"
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-attach",
+      "name": "Tag the same subscriber",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        360
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.klicktipp.com/subscriber/tag",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "klickTippApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {email:$(\"Map the Jotform answers\").first().json.subscriber.email,tagids:$json.tagIds} }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-jotform-webinar-registrations-to-klicktipp-result",
+      "name": "Return the booking result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function confirmWebinarTagging(response) {\n  if (!Array.isArray(response) || response.length !== 1 || response[0] !== true) {\n    throw new Error(\"KlickTipp did not confirm that the preference tags were applied.\");\n  }\n}\nfunction bodyOf(response) {\n  if (response?.statusCode !== 200) throw new Error(\"The API request did not return HTTP 200.\");\n  return response.body;\n}\n\nconfirmWebinarTagging(bodyOf($input.first().json));\nreturn [\n  {\n    json: {\n      submissionId: $(\"Map the Jotform answers\").first().json.submissionId,\n      subscriberId: $(\"Confirm the subscriber\").first().json.subscriberId,\n      tagIds: $(\"Collect the confirmed preference IDs\").first().json.tagIds,\n    },\n  },\n];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Receive the webinar booking": {
+      "main": [
+        [
+          {
+            "node": "Verify the booking and map fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the booking and map fields": {
+      "main": [
+        [
+          {
+            "node": "Read the original Jotform submission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the original Jotform submission": {
+      "main": [
+        [
+          {
+            "node": "Map the Jotform answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map the Jotform answers": {
+      "main": [
+        [
+          {
+            "node": "Subscribe the registrant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Subscribe the registrant": {
+      "main": [
+        [
+          {
+            "node": "Confirm the subscriber",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the subscriber": {
+      "main": [
+        [
+          {
+            "node": "List existing KlickTipp tags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List existing KlickTipp tags": {
+      "main": [
+        [
+          {
+            "node": "Resolve the webinar preferences",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve the webinar preferences": {
+      "main": [
+        [
+          {
+            "node": "Are any preference tags missing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are any preference tags missing?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the missing preferences",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Collect the confirmed preference IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the missing preferences": {
+      "main": [
+        [
+          {
+            "node": "Create missing KlickTipp tags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create missing KlickTipp tags": {
+      "main": [
+        [
+          {
+            "node": "Collect the confirmed preference IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect the confirmed preference IDs": {
+      "main": [
+        [
+          {
+            "node": "Tag the same subscriber",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag the same subscriber": {
+      "main": [
+        [
+          {
+            "node": "Return the booking result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none"
+  }
+}
