@@ -796,6 +796,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Download Google Slides Thumbnails](workflows/download-google-slides-thumbnails/) - Download a PNG thumbnail for every slide in one Google Slides presentation.
 - [Create and Start a Microsoft To Do Task](workflows/create-and-start-a-microsoft-to-do-task/) - Create a high-priority task in one Microsoft To Do list, mark it in progress, and return the updated task.
 - [Telegram Daily Meeting List](workflows/telegram-daily-meeting-list/) - Send a morning Telegram summary of today’s Google Calendar meetings and guests.
+- [Create a Recall Meeting Transcription Bot](workflows/create-recall-meeting-transcription-bot/) - Start a Recall bot with live AssemblyAI transcription and save the meeting and bot ID in Supabase.
 
 ## Content
 

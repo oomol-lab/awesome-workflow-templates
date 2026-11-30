@@ -1,0 +1,260 @@
+{
+  "name": "Create a Recall Meeting Transcription Bot",
+  "nodes": [
+    {
+      "id": "create-recall-meeting-transcription-bot-start",
+      "name": "Run manually",
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {}
+    },
+    {
+      "id": "create-recall-meeting-transcription-bot-configure",
+      "name": "Configure meeting and services",
+      "position": [
+        230,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "meeting_url",
+              "name": "meeting_url",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "receiver_url",
+              "name": "receiver_url",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "recall_region",
+              "name": "recall_region",
+              "value": "us-west-2",
+              "type": "string"
+            },
+            {
+              "id": "supabase_project_url",
+              "name": "supabase_project_url",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "create-recall-meeting-transcription-bot-prepare",
+      "name": "Prepare the Recall request",
+      "position": [
+        460,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function prepareBot(settings, automaticLeave) {\n  const regions = [\"us-west-2\", \"us-east-1\", \"eu-central-1\", \"ap-northeast-1\"];\n  const https = /^https:\\/\\/[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+(?::\\d+)?(?:\\/[^\\s#]*)?$/i;\n  const { meeting_url, receiver_url, recall_region, supabase_project_url } = settings;\n  if (!regions.includes(recall_region))\n    throw new Error(\"Select the region of your Recall workspace.\");\n  if (typeof meeting_url !== \"string\" || !https.test(meeting_url)) {\n    throw new Error(\"Enter the HTTPS link of an authorized meeting.\");\n  }\n  if (\n    typeof receiver_url !== \"string\" ||\n    !https.test(receiver_url) ||\n    receiver_url.includes(\"/webhook-test/\")\n  ) {\n    throw new Error(\"Enter the production HTTPS URL of your activated transcript receiver.\");\n  }\n  if (\n    typeof supabase_project_url !== \"string\" ||\n    !/^https:\\/\\/[a-z0-9-]+\\.supabase\\.co\\/?$/i.test(supabase_project_url)\n  ) {\n    throw new Error(\n      \"Enter the HTTPS URL for the Supabase project that stores the meeting records.\",\n    );\n  }\n  return {\n    url: \"https://\" + recall_region + \".recall.ai/api/v1/bot/\",\n    recordUrl: supabase_project_url.replace(/\\/$/, \"\") + \"/rest/v1/data?select=id,input,output\",\n    body: {\n      meeting_url,\n      recording_config: {\n        transcript: { provider: { assembly_ai_v3_streaming: {} } },\n        realtime_endpoints: [{ type: \"webhook\", url: receiver_url, events: [\"transcript.data\"] }],\n      },\n      automatic_leave: automaticLeave,\n    },\n  };\n}\nreturn {\n  json: prepareBot($json, {\n    silence_detection: { timeout: 300, activate_after: 600 },\n    bot_detection: { using_participant_events: { timeout: 600, activate_after: 1200 } },\n    waiting_room_timeout: 600,\n    noone_joined_timeout: 600,\n    everyone_left_timeout: { timeout: 2, activate_after: null },\n    in_call_not_recording_timeout: 600,\n    recording_permission_denied_timeout: 600,\n  }),\n};\n"
+      }
+    },
+    {
+      "id": "create-recall-meeting-transcription-bot-create",
+      "name": "Create Recall bot",
+      "position": [
+        690,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 40000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "create-recall-meeting-transcription-bot-associate",
+      "name": "Prepare the meeting record",
+      "position": [
+        920,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function prepareRecord(reply, request) {\n  const botId = reply?.body?.id;\n  if (\n    reply?.statusCode !== 201 ||\n    typeof botId !== \"string\" ||\n    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(botId)\n  ) {\n    throw new Error(\n      \"Recall did not confirm a bot ID. Check the Recall workspace before running again.\",\n    );\n  }\n  return {\n    url: request.recordUrl,\n    body: {\n      input: { recall_bot_id: botId, meeting_url: request.body.meeting_url },\n      output: { dialog: [] },\n    },\n  };\n}\nreturn { json: prepareRecord($json, $(\"Prepare the Recall request\").item.json) };\n"
+      }
+    },
+    {
+      "id": "create-recall-meeting-transcription-bot-store",
+      "name": "Create Supabase record",
+      "position": [
+        1150,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 40000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "create-recall-meeting-transcription-bot-receipt",
+      "name": "Confirm the meeting record",
+      "position": [
+        1380,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function confirmRecord(reply, request) {\n  const row = Array.isArray(reply?.body) && reply.body.length === 1 ? reply.body[0] : undefined;\n  if (\n    reply?.statusCode !== 201 ||\n    typeof row?.id !== \"string\" ||\n    !row.id ||\n    row.input?.recall_bot_id !== request.body.input.recall_bot_id ||\n    row.input?.meeting_url !== request.body.input.meeting_url ||\n    !Array.isArray(row.output?.dialog) ||\n    row.output.dialog.length !== 0\n  ) {\n    throw new Error(\n      \"Supabase did not confirm the meeting record. Check the existing Recall bot and matching Supabase row.\",\n    );\n  }\n  return { botId: row.input.recall_bot_id, recordId: row.id };\n}\nreturn { json: confirmRecord($json, $(\"Prepare the meeting record\").item.json) };\n"
+      }
+    }
+  ],
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Configure meeting and services",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure meeting and services": {
+      "main": [
+        [
+          {
+            "node": "Prepare the Recall request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the Recall request": {
+      "main": [
+        [
+          {
+            "node": "Create Recall bot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Recall bot": {
+      "main": [
+        [
+          {
+            "node": "Prepare the meeting record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the meeting record": {
+      "main": [
+        [
+          {
+            "node": "Create Supabase record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Supabase record": {
+      "main": [
+        [
+          {
+            "node": "Confirm the meeting record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
