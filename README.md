@@ -1023,6 +1023,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Reply to Fiwano Messages](workflows/reply-to-fiwano-messages/) - Echo text and acknowledge attachments on the original WhatsApp, Instagram, or Messenger conversation.
 - [Describe Telegram Photos with Groq](workflows/describe-telegram-photos-with-groq/) - Describe a Telegram photo with Groq and return the description to the original chat.
 - [Route Webflow Forms to Slack](workflows/route-webflow-forms-to-slack/) - Send each Webflow submission to the Slack channel named for its form. Create missing channels and announce them in the workspace-wide channel.
+- [Classify Telegram Text and Voice, and Describe Photos](workflows/classify-telegram-text-voice-and-photos/) - Label text and voice notes as tasks or other messages, describe photos, and reply to the authorized sender in Telegram.
 
 ## Customer Support
 
