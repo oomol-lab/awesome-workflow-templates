@@ -1,238 +1,309 @@
 {
+  "name": "Create Linear Bugs from Slack Commands",
   "nodes": [
     {
-      "id": "72c8c4a7-ee03-4e43-97db-f6fc8904e5e0",
+      "id": "slack-bug-command-to-linear-hook",
       "name": "Bug Webhook",
       "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        50
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-bug-command",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "slack-bug-command-to-linear-raw",
+      "name": "Read the original Slack form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        50
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackSignatureInput(headers, raw, nowSeconds) {\n  const timestamp = headers?.[\"x-slack-request-timestamp\"];\n  const signature = headers?.[\"x-slack-signature\"];\n  if (\n    typeof timestamp !== \"string\" ||\n    !/^\\d{10}$/.test(timestamp) ||\n    Math.abs(nowSeconds - Number(timestamp)) > 300 ||\n    typeof signature !== \"string\" ||\n    !/^v0=[a-f0-9]{64}$/.test(signature) ||\n    typeof raw !== \"string\" ||\n    !/^[\\x20-\\x7e]{1,16384}$/.test(raw) ||\n    !/^application\\/x-www-form-urlencoded(?:\\s*;|$)/i.test(headers?.[\"content-type\"] ?? \"\")\n  ) {\n    return { ready: false, base: \"v0:invalid\", signature: \"\" };\n  }\n  return {\n    ready: true,\n    base: \"v0:\" + timestamp + \":\" + raw,\n    signature,\n    raw,\n    retry: /^\\d+$/.test(headers[\"x-slack-retry-num\"] ?? \"\"),\n  };\n}\n\nlet raw = \"\";\ntry {\n  const bytes = await helpers.getBinaryDataBuffer(0, \"data\");\n  if (bytes.length <= 16384 && !bytes.some((byte) => byte < 32 || byte > 126))\n    raw = Buffer.from(bytes).toString(\"ascii\");\n} catch {}\nreturn { json: slackSignatureInput($json.headers, raw, Math.floor(Date.now() / 1000)) };\n"
+      }
+    },
+    {
+      "id": "slack-bug-command-to-linear-hmac",
+      "name": "Compute the Slack signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        440,
+        50
+      ],
+      "parameters": {
+        "type": "SHA256",
+        "encoding": "hex",
+        "binaryData": false,
+        "dataPropertyName": "digest",
+        "action": "hmac",
+        "value": "={{ $json.base }}",
+        "secret": "={{ (() => { const secret = $env.SLACK_SIGNING_SECRET; if (typeof secret !== 'string' || secret.length < 16) throw Error('Slack signing secret is unavailable'); return secret; })() }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "slack-bug-command-to-linear-admit",
+      "name": "Set me up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        50
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function equalSignature(received, digest) {\n  if (\n    typeof digest !== \"string\" ||\n    !/^[a-f0-9]{64}$/.test(digest) ||\n    typeof received !== \"string\" ||\n    received.length !== 67\n  )\n    return false;\n  const expected = \"v0=\" + digest;\n  let difference = 0;\n  for (let i = 0; i < expected.length; i++)\n    difference |= received.charCodeAt(i) ^ expected.charCodeAt(i);\n  return difference === 0;\n}\n\nfunction parseSlackForm(raw) {\n  const decoded = Object.create(null);\n  const unescape = (value) => decodeURIComponent(value.replaceAll(\"+\", \" \"));\n  for (const pair of raw.split(\"&\")) {\n    const separator = pair.indexOf(\"=\");\n    if (separator < 0) throw new Error(\"Malformed Slack command.\");\n    const key = unescape(pair.slice(0, separator));\n    if (!key || Object.hasOwn(decoded, key)) throw new Error(\"Repeated Slack command field.\");\n    decoded[key] = unescape(pair.slice(separator + 1));\n  }\n  return decoded;\n}\n\nfunction admitSlackBug(prepared, digest, config) {\n  const refuse = (status, text) => ({\n    ready: false,\n    status,\n    reply: { response_type: \"ephemeral\", text },\n  });\n  if (!prepared.ready || !equalSignature(prepared.signature, digest))\n    return refuse(401, \"Invalid Slack signature.\");\n  let form;\n  try {\n    form = parseSlackForm(prepared.raw);\n  } catch {\n    return refuse(400, \"Malformed Slack command.\");\n  }\n\n  const {\n    team_id: workspace,\n    api_app_id: app,\n    channel_id: channel,\n    user_id: user,\n    command,\n    trigger_id: trigger,\n    user_name: userName,\n    response_url: responseUrl,\n    text: title,\n  } = form;\n  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;\n  if (\n    !/^T[A-Z0-9]{3,}$/.test(config.workspaceId) ||\n    !/^A[A-Z0-9]{3,}$/.test(config.appId) ||\n    !uuid.test(config.linearTeamId) ||\n    !Array.isArray(config.labelIds) ||\n    config.labelIds.some((label) => typeof label !== \"string\" || !uuid.test(label))\n  ) {\n    return refuse(503, \"The bug command needs configuration.\");\n  }\n  if (\n    workspace !== config.workspaceId ||\n    app !== config.appId ||\n    command !== \"/bug\" ||\n    !/^[CGD][A-Z0-9]{3,}$/.test(channel ?? \"\") ||\n    !/^[UW][A-Z0-9]{3,}$/.test(user ?? \"\")\n  ) {\n    return refuse(403, \"This bug command is unavailable in your workspace.\");\n  }\n  const workspaceCallback =\n    /^https:\\/\\/hooks\\.slack\\.com\\/commands\\/(T[A-Z0-9]+)\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9_-]+$/;\n  const compactCallback = /^https:\\/\\/hooks\\.slack\\.com\\/commands\\/[0-9]+\\/[A-Za-z0-9_-]+$/;\n  if (\n    typeof responseUrl !== \"string\" ||\n    responseUrl.length > 768 ||\n    (responseUrl.match(workspaceCallback)?.[1] !== workspace && !compactCallback.test(responseUrl))\n  ) {\n    return refuse(400, \"Invalid Slack response destination.\");\n  }\n  if (prepared.retry) return refuse(200, \"Slack marked this command as a retry.\");\n  if (!/^[0-9]{1,32}\\.[0-9]{1,32}\\.[A-Za-z0-9_-]{1,128}$/.test(trigger ?? \"\")) {\n    return refuse(400, \"Invalid Slack command identifier.\");\n  }\n  if (typeof title !== \"string\" || !title.trim() || /[\\u0000-\\u001f\\u007f]/.test(title)) {\n    return refuse(200, \"Enter a bug title, for example /bug Settings crash on save.\");\n  }\n  const creator =\n    /^[\\p{L}\\p{N}._ -]{1,80}$/u.test(userName ?? \"\") && userName.trim()\n      ? userName\n          .trim()\n          .toLowerCase()\n          .replace(\n            /(^|[.!?])([^\\p{L}.!?]*)(\\p{L})/gu,\n            (_, start, before, letter) => start + before + letter.toUpperCase(),\n          )\n      : \"Slack user \" + user;\n  return {\n    ready: true,\n    responseUrl,\n    title,\n    creator,\n    teamId: config.linearTeamId,\n    labelIds: config.labelIds,\n    invocationKey: JSON.stringify([\"slack-bug\", app, workspace, trigger]),\n  };\n}\n\nconst config = {\n  workspaceId: \"YOUR_SLACK_WORKSPACE_ID\",\n  appId: \"YOUR_SLACK_APP_ID\",\n  linearTeamId: \"YOUR_LINEAR_TEAM_UUID\",\n  labelIds: [],\n};\nreturn {\n  json: admitSlackBug($(\"Read the original Slack form\").first().json, $json.digest, config),\n};\n"
+      }
+    },
+    {
+      "id": "slack-bug-command-to-linear-accepted",
+      "name": "Is the Slack command verified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        50
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "slack-bug-command-to-linear-approved",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "slack-bug-command-to-linear-ack",
+      "name": "Acknowledge Slack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
       "position": [
         1100,
-        360
+        50
       ],
       "parameters": {
-        "path": "slack-bug-command",
-        "options": {},
-        "httpMethod": "POST"
-      },
-      "typeVersion": 1
-    },
-    {
-      "id": "d1f3a8c8-d4af-452f-b4df-1e2dc73f7bd3",
-      "name": "Hidden message to add bug details",
-      "type": "n8n-nodes-base.httpRequest",
-      "position": [
-        1840,
-        360
-      ],
-      "parameters": {
-        "url": "={{ $('Bug Webhook').item.json.body.response_url }}",
-        "method": "POST",
-        "options": {},
-        "sendBody": true,
-        "bodyParameters": {
-          "parameters": [
-            {
-              "name": "text",
-              "value": "=Thanks for adding the bug `{{$node[\"Bug Webhook\"].json[\"body\"][\"text\"]}}` <@{{$node[\"Bug Webhook\"].json[\"body\"][\"user_id\"]}}> :rocket: Please make sure to add a way to reproduce, expected behavior and current behavior.\n\n:point_right: <{{ $json[\"data\"][\"issueCreate\"][\"issue\"][\"url\"] }}|Add your details here>"
-            }
-          ]
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
         }
-      },
-      "typeVersion": 3
+      }
     },
     {
-      "id": "42977fb4-389f-4cef-855d-104f4cf0754f",
-      "name": "Create linear issue",
-      "type": "n8n-nodes-base.httpRequest",
+      "id": "slack-bug-command-to-linear-reject",
+      "name": "Return the command error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
       "position": [
-        1660,
-        360
+        1320,
+        250
       ],
       "parameters": {
-        "url": "https://api.linear.app/graphql",
+        "respondWith": "json",
+        "responseBody": "={{ $json.reply }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "slack-bug-command-to-linear-hash",
+      "name": "Identify the command",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        50
+      ],
+      "parameters": {
+        "type": "SHA256",
+        "encoding": "hex",
+        "binaryData": false,
+        "dataPropertyName": "digest",
+        "action": "hash",
+        "value": "={{ $(\"Set me up\").first().json.invocationKey }}"
+      }
+    },
+    {
+      "id": "slack-bug-command-to-linear-prepare",
+      "name": "Prepare the Linear issue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        50
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function prepareLinearBug(command, digest) {\n  if (!/^[a-f0-9]{64}$/.test(digest ?? \"\"))\n    throw new Error(\"Could not derive the Slack command issue ID.\");\n  const variant = (8 + (Number.parseInt(digest[16], 16) & 3)).toString(16);\n  const id =\n    digest.slice(0, 8) +\n    \"-\" +\n    digest.slice(8, 12) +\n    \"-4\" +\n    digest.slice(13, 16) +\n    \"-\" +\n    variant +\n    digest.slice(17, 20) +\n    \"-\" +\n    digest.slice(20, 32);\n  const description = [\n    \"## Description\",\n    \"[Add a description here]\",\n    \"## Expected\",\n    \"[What behavior did you expect?]\",\n    \"## Actual\",\n    \"[What was the actual behavior? Use screenshots or videos to show the behavior]\",\n    \"## Steps or workflow to reproduce (with screenshots/recordings)\",\n    \"**n8n version:** [Deployment type] [version]\",\n    \"1. [Replace me]\",\n    \"\",\n    \"Created by: \" + command.creator,\n  ].join(\"\\n\");\n  return {\n    responseUrl: command.responseUrl,\n    body: {\n      query:\n        \"mutation IssueCreate($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id title url team { id } } } }\",\n      variables: {\n        input: {\n          id,\n          title: command.title,\n          teamId: command.teamId,\n          labelIds: command.labelIds,\n          description,\n        },\n      },\n    },\n  };\n}\nreturn { json: prepareLinearBug($(\"Set me up\").first().json, $json.digest) };\n"
+      }
+    },
+    {
+      "id": "slack-bug-command-to-linear-create",
+      "name": "Create Linear issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        50
+      ],
+      "parameters": {
         "method": "POST",
-        "options": {},
-        "jsonBody": "={{ {query:'mutation IssueCreate($input: IssueCreateInput!) { issueCreate(input: $input) { issue { id title url } } }',variables:{input:{title:$('Bug Webhook').item.json.body.text,teamId:$('Set me up').item.json.teamId,labelIds:$('Set me up').item.json.labelIds,description:'## Description\\n [Add a description here]\\n## Expected\\n [What behavior did you expect?]\\n## Actual\\n [What was the actual behavior? Use screenshots or videos to show the behavior]\\n## Steps or workflow to reproduce (with screenshots/recordings)\\n **n8n version:** [Deployment type] [version]\\n 1. [Replace me]\\n\\n Created by: '+$('Bug Webhook').item.json.body.user_name}}} }}",
+        "url": "https://api.linear.app/graphql",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "linearOAuth2Api",
         "sendBody": true,
         "specifyBody": "json",
-        "authentication": "predefinedCredentialType",
-        "nodeCredentialType": "linearOAuth2Api"
-      },
-      "typeVersion": 3
-    },
-    {
-      "id": "ff733f62-3381-46c1-af9f-53d35f4b76ec",
-      "name": "Sticky Note",
-      "type": "n8n-nodes-base.stickyNote",
-      "position": [
-        580,
-        140
-      ],
-      "parameters": {
-        "color": 7,
-        "width": 446,
-        "height": 321,
-        "content": "## Needed pre-work: Add a Slack App\n1. Visit https://api.slack.com/apps, click on `New App` and choose a name and workspace.\n2. Click on `OAuth & Permissions` and scroll down to Scopes -> Bot token Scopes\n3. Add the `chat:write` scope\n4. Head over to `Slash Commands` and click on `Create New Command`\n5. Use `/bug` as the command\n6. Copy the test URL from the **Webhook** node into `Request URL`\n7. Add whatever feels best to the description and usage hint\n8. Go to `Install app` and click install"
-      },
-      "typeVersion": 1
-    },
-    {
-      "id": "eca6f08d-fa8d-4ac7-a048-42ce839d3e01",
-      "name": "Sticky Note1",
-      "type": "n8n-nodes-base.stickyNote",
-      "position": [
-        580,
-        540
-      ],
-      "parameters": {
-        "color": 7,
-        "width": 599.3676814988288,
-        "height": 298.0562060889928,
-        "content": "## Helper nodes\nRun these to find the IDs of your team and wanted labels"
-      },
-      "typeVersion": 1
-    },
-    {
-      "id": "9d42e8ea-0f35-4c46-bb75-9c6a6123f4d5",
-      "name": "Set me up",
-      "type": "n8n-nodes-base.set",
-      "position": [
-        1380,
-        360
-      ],
-      "parameters": {
-        "options": {},
-        "assignments": {
-          "assignments": [
-            {
-              "id": "38e3a1ba-fd53-43f7-949d-427425727c7e",
-              "name": "labelIds",
-              "type": "array",
-              "value": "[]"
-            },
-            {
-              "id": "3825e332-a905-48d3-ac9a-46b0ce3439f6",
-              "name": "teamId",
-              "type": "string",
-              "value": "YOUR_LINEAR_TEAM_ID"
-            },
-            {
-              "id": "slack-bug-command-to-linear-mode",
-              "name": "executionMode",
-              "type": "string",
-              "value": "n8n"
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
             }
-          ]
-        },
-        "includeOtherFields": true
-      },
-      "typeVersion": 3.3
-    },
-    {
-      "id": "b95148b2-17e0-444e-a642-a4319df9c4c5",
-      "name": "Get all linear teams",
-      "type": "n8n-nodes-base.httpRequest",
-      "position": [
-        634,
-        660
-      ],
-      "parameters": {
-        "url": "https://api.linear.app/graphql",
-        "method": "POST",
-        "options": {},
-        "sendBody": true,
-        "authentication": "predefinedCredentialType",
-        "bodyParameters": {
-          "parameters": [
-            {
-              "name": "query",
-              "value": "{ teams { nodes { id name } } }"
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
             }
-          ]
-        },
-        "nodeCredentialType": "linearOAuth2Api"
-      },
-      "typeVersion": 3
-    },
-    {
-      "id": "04ad2f49-ef78-4d08-ab6b-d0384aee5b80",
-      "name": "Get linear labels for a team",
-      "type": "n8n-nodes-base.httpRequest",
-      "position": [
-        1014,
-        660
-      ],
-      "parameters": {
-        "url": "https://api.linear.app/graphql",
-        "method": "POST",
-        "options": {},
-        "sendBody": true,
-        "authentication": "predefinedCredentialType",
-        "bodyParameters": {
-          "parameters": [
-            {
-              "name": "query",
-              "value": "query { team(id: \"16de8638-2729-4245-b9f8-74daf4780cb3\") { labels { nodes { id name } } } }"
-            }
-          ]
-        },
-        "nodeCredentialType": "linearOAuth2Api"
-      },
-      "typeVersion": 3
-    },
-    {
-      "id": "4045dc92-4b9f-471c-8fb1-4d76942d0330",
-      "name": "Set team ID",
-      "type": "n8n-nodes-base.set",
-      "position": [
-        854,
-        660
-      ],
-      "parameters": {
-        "options": {},
-        "assignments": {
-          "assignments": [
-            {
-              "id": "25ed1c7d-e2c0-44b0-8b43-aa19122f6e88",
-              "name": "teamId",
-              "type": "string",
-              "value": "38b31539-61e2-451c-ba06-ba8cf0d33650"
-            }
-          ]
+          }
         }
       },
-      "typeVersion": 3.3
+      "onError": "continueRegularOutput"
     },
     {
-      "id": "e45fe192-6846-41ad-ad75-699184486b6f",
-      "name": "Sticky Note2",
-      "type": "n8n-nodes-base.stickyNote",
+      "id": "slack-bug-command-to-linear-reply",
+      "name": "Verify the issue and prepare the Slack reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
-        1246.2295081967216,
-        164.12177985948486
+        2200,
+        50
       ],
       "parameters": {
-        "color": 5,
-        "width": 372.78688524590143,
-        "height": 358.12646370023407,
-        "content": "## Setup\n1. Congifure your Slack bot using the sticky to the left\n2. Fill the `Set me up` node. You can find the IDs easily using the Helper nodes section\n3. Make sure to exchange the `Request URL` in your Slack with the Prod URL of the Webhook node before activating this workflow  "
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackBugReply(status, response, request) {\n  const input = request.body.variables.input;\n  const result = response?.data?.issueCreate;\n  const issue = result?.issue;\n  const url = issue?.url;\n  if (\n    status !== 200 ||\n    (response?.errors !== undefined &&\n      (!Array.isArray(response.errors) || response.errors.length)) ||\n    result?.success !== true ||\n    issue?.id !== input.id ||\n    issue.title !== input.title ||\n    issue.team?.id !== input.teamId ||\n    typeof url !== \"string\" ||\n    !/^https:\\/\\/linear\\.app\\/[a-z0-9-]+\\/issue\\/[A-Z0-9-]+(?:\\/[A-Za-z0-9._~%-]+)?$/.test(url)\n  ) {\n    throw new Error(\n      \"Linear did not confirm this issue. Check issue ID \" +\n        input.id +\n        \" before submitting another command.\",\n    );\n  }\n  return {\n    issueId: input.id,\n    responseUrl: request.responseUrl,\n    reply: {\n      response_type: \"ephemeral\",\n      text:\n        \"Thanks for reporting this bug. Add how to reproduce it, the expected behavior and what happened.\\n\\n:point_right: <\" +\n        url +\n        \"|Add your details here>\",\n      unfurl_links: false,\n      unfurl_media: false,\n    },\n  };\n}\nreturn {\n  json: slackBugReply($json.statusCode, $json.body, $(\"Prepare the Linear issue\").first().json),\n};\n"
+      }
+    },
+    {
+      "id": "slack-bug-command-to-linear-send",
+      "name": "Reply to the Slack command",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        50
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.responseUrl }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.reply }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
       },
-      "typeVersion": 1
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "slack-bug-command-to-linear-receipt",
+      "name": "Confirm the Slack callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        50
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const issueId = $(\"Verify the issue and prepare the Slack reply\").first().json.issueId;\nif (!Number.isInteger($json.statusCode) || $json.statusCode < 200 || $json.statusCode >= 300) {\n  throw Error(\n    \"Slack did not confirm the callback for Linear issue \" +\n      issueId +\n      \". Check the conversation before retrying.\",\n  );\n}\nreturn { json: { issueId, delivered: true } };\n"
+      }
     }
   ],
-  "pinData": {},
   "connections": {
-    "Set me up": {
+    "Bug Webhook": {
       "main": [
         [
           {
-            "node": "Create linear issue",
+            "node": "Read the original Slack form",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Bug Webhook": {
+    "Read the original Slack form": {
+      "main": [
+        [
+          {
+            "node": "Compute the Slack signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute the Slack signature": {
       "main": [
         [
           {
@@ -243,22 +314,95 @@
         ]
       ]
     },
-    "Set team ID": {
+    "Set me up": {
       "main": [
         [
           {
-            "node": "Get linear labels for a team",
+            "node": "Is the Slack command verified?",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Create linear issue": {
+    "Is the Slack command verified?": {
       "main": [
         [
           {
-            "node": "Hidden message to add bug details",
+            "node": "Acknowledge Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the command error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge Slack": {
+      "main": [
+        [
+          {
+            "node": "Identify the command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Identify the command": {
+      "main": [
+        [
+          {
+            "node": "Prepare the Linear issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the Linear issue": {
+      "main": [
+        [
+          {
+            "node": "Create Linear issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Linear issue": {
+      "main": [
+        [
+          {
+            "node": "Verify the issue and prepare the Slack reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the issue and prepare the Slack reply": {
+      "main": [
+        [
+          {
+            "node": "Reply to the Slack command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply to the Slack command": {
+      "main": [
+        [
+          {
+            "node": "Confirm the Slack callback",
             "type": "main",
             "index": 0
           }
@@ -266,6 +410,13 @@
       ]
     }
   },
-  "name": "Create Linear Bugs from Slack Commands",
-  "active": false
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none"
+  },
+  "pinData": {}
 }
