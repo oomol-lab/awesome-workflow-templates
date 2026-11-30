@@ -1,0 +1,196 @@
+{
+  "name": "Download Generated PDFMonkey Documents",
+  "nodes": [
+    {
+      "id": "download-pdfmonkey-documents-hook",
+      "name": "Receive the PDFMonkey callback",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "download-pdfmonkey-documents",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "download-pdfmonkey-documents-verify",
+      "name": "Verify the Svix signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const { createHmac, timingSafeEqual } = require(\"crypto\");\nconst { URL } = require(\"url\");\nconst reply = (status) => ({ json: { status, download: false } });\nconst secret = $env.PDFMONKEY_WEBHOOK_SECRET;\nif (typeof secret !== \"string\" || !/^whsec_[A-Za-z0-9+/]+={0,2}$/.test(secret)) return reply(503);\nconst key = Buffer.from(secret.slice(6), \"base64\");\nif (!key.length) return reply(503);\n\nconst headers = $json.headers ?? {};\nlet id = headers[\"svix-id\"],\n  timestamp = headers[\"svix-timestamp\"],\n  signature = headers[\"svix-signature\"];\nif (id === undefined && timestamp === undefined && signature === undefined) {\n  id = headers[\"webhook-id\"];\n  timestamp = headers[\"webhook-timestamp\"];\n  signature = headers[\"webhook-signature\"];\n}\nif (\n  typeof id !== \"string\" ||\n  !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||\n  typeof timestamp !== \"string\" ||\n  !/^\\d{1,12}$/.test(timestamp) ||\n  Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300 ||\n  typeof signature !== \"string\"\n)\n  return reply(401);\n\nlet bytes;\ntry {\n  bytes = await helpers.getBinaryDataBuffer(0, \"data\");\n} catch {\n  return reply(400);\n}\nconst expected = createHmac(\"sha256\", key)\n  .update(id + \".\" + timestamp + \".\")\n  .update(bytes)\n  .digest();\nconst verified = signature\n  .split(/\\s+/)\n  .some(\n    (entry) =>\n      /^v1,[A-Za-z0-9+/]{43}=$/.test(entry) &&\n      timingSafeEqual(expected, Buffer.from(entry.slice(3), \"base64\")),\n  );\nif (!verified) return reply(401);\n\nlet event;\ntry {\n  event = JSON.parse(bytes.toString(\"utf8\"));\n} catch {\n  return reply(400);\n}\nconst document = event?.document;\nif (\n  document?.status !== \"success\" ||\n  (document.output_type != null && document.output_type !== \"pdf\")\n)\n  return reply(200);\nif (\n  typeof document.id !== \"string\" ||\n  !document.id.trim() ||\n  typeof document.download_url !== \"string\"\n)\n  return reply(400);\ntry {\n  const url = new URL(document.download_url);\n  if (url.protocol !== \"https:\" || url.username || url.password || url.hash) return reply(400);\n} catch {\n  return reply(400);\n}\nreturn {\n  json: {\n    status: 200,\n    download: true,\n    documentId: document.id,\n    downloadUrl: document.download_url,\n  },\n};\n"
+      },
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "id": "download-pdfmonkey-documents-ack",
+      "name": "Acknowledge the callback",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": "download-pdfmonkey-documents-gate",
+      "name": "Is a generated PDF ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.download }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "id": "download-pdfmonkey-documents-download",
+      "name": "Download the matching PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.downloadUrl }}",
+        "authentication": "none",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "pdf"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "download-pdfmonkey-documents-output",
+      "name": "Return the PDF and document ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $input.item;\nlet bytes;\ntry {\n  bytes = await helpers.getBinaryDataBuffer(0, \"pdf\");\n} catch {}\nif (!bytes || bytes.subarray(0, 5).toString(\"ascii\") !== \"%PDF-\") {\n  throw Error(\n    \"PDFMonkey did not return a PDF. Check the document and its download link in PDFMonkey.\",\n  );\n}\nconst { documentId } = $(\"Verify the Svix signature\").item.json;\nreturn {\n  json: { documentId },\n  binary: { pdf: { ...item.binary.pdf, mimeType: \"application/pdf\" } },\n};\n"
+      },
+      "position": [
+        1200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Receive the PDFMonkey callback": {
+      "main": [
+        [
+          {
+            "node": "Verify the Svix signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the Svix signature": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the callback": {
+      "main": [
+        [
+          {
+            "node": "Is a generated PDF ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is a generated PDF ready?": {
+      "main": [
+        [
+          {
+            "node": "Download the matching PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download the matching PDF": {
+      "main": [
+        [
+          {
+            "node": "Return the PDF and document ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}
