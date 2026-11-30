@@ -1150,6 +1150,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Preview a Webpage from a Structured Brief](workflows/preview-a-webpage-from-a-structured-brief/) - Describe a page in a webhook query and preview the generated mockup in the same browser request.
 - [Synthesize Audio from a Webhook](workflows/synthesize-audio-from-a-webhook/) - Turn submitted text into a downloadable MP3 and return it in the same POST response.
 - [Summarize a YouTube Video from a Form](workflows/summarize-youtube-video-from-form/) - Submit a YouTube link and summarize its available captions with OpenAI.
+- [Summarize YouTube Captions from a Link](workflows/summarize-youtube-captions-from-link/) - Submit a YouTube link and summarize its available captions with OpenAI.
 
 ## Recruiting
 
