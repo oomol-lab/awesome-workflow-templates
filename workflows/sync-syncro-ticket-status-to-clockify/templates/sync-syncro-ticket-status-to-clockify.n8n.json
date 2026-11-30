@@ -1,0 +1,440 @@
+{
+  "name": "Sync Syncro Ticket Status to Clockify Projects",
+  "nodes": [
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-hook",
+      "name": "Receive the Syncro ticket",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "YOUR_PRIVATE_SYNCRO_STATUS_PATH",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-plan",
+      "name": "Set workspace and check ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function prepareTicket(body, workspace, pageSize) {\n  const fail = (status, error) => ({ ok: false, more: false, status, body: { error } });\n  if (\n    typeof workspace !== \"string\" ||\n    !/^[a-f0-9]{24}$/i.test(workspace) ||\n    !Number.isInteger(pageSize) ||\n    pageSize < 1 ||\n    pageSize > 50\n  ) {\n    return fail(503, \"Configure the Clockify workspace.\");\n  }\n  const ticket = body?.attributes;\n  const ticketKey = (value) =>\n    typeof value === \"number\"\n      ? Number.isSafeInteger(value) && value > 0\n        ? String(value)\n        : \"\"\n      : typeof value === \"string\" && /^[\\dA-Za-z_-]{1,64}$/.test(value)\n        ? value\n        : \"\";\n  const number = ticketKey(ticket?.number),\n    id = ticketKey(ticket?.id);\n  if (\n    !number ||\n    !id ||\n    typeof ticket?.status !== \"string\" ||\n    !ticket.status.trim() ||\n    typeof ticket.customer_business_then_name !== \"string\" ||\n    !ticket.customer_business_then_name.trim()\n  ) {\n    return fail(400, \"Expected the Syncro ticket status, number, customer and record ID.\");\n  }\n  const name = \"Ticket \" + number + \" - \" + ticket.customer_business_then_name + \" [\" + id + \"]\";\n  if (name.length > 250) return fail(400, \"The ticket project lookup name is too long.\");\n  return {\n    ok: true,\n    workspace,\n    pageSize,\n    name,\n    archive: ticket.status === \"Resolved\",\n    page: 1,\n    projectIds: [],\n  };\n}\n\nconst workspace = \"YOUR_CLOCKIFY_WORKSPACE_ID\";\nconst pageSize = 50;\nif ($json.webhookUrl?.includes(\"/YOUR_PRIVATE_SYNCRO_STATUS_PATH\"))\n  return { json: { ok: false, status: 503, body: { error: \"Set a private webhook path.\" } } };\nreturn { json: prepareTicket($json.body, workspace, pageSize) };\n"
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-valid",
+      "name": "Is the ticket valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sync-syncro-ticket-status-to-clockify-valid",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-query",
+      "name": "Prepare the next list page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function projectListUrl(job) {\n  return (\n    \"https://api.clockify.me/api/v1/workspaces/\" +\n    job.workspace +\n    \"/projects?name=\" +\n    encodeURIComponent(job.name) +\n    \"&archived=\" +\n    !job.archive +\n    \"&page=\" +\n    job.page +\n    \"&page-size=\" +\n    job.pageSize\n  );\n}\nreturn { json: { ...$json, url: projectListUrl($json) } };\n"
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-list",
+      "name": "Find matching Clockify projects",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-collect",
+      "name": "Collect and verify the projects",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function collectProjectPage(job, status, response) {\n  const fail = (error) => ({ ok: false, more: false, status: 502, body: { error } });\n  if (status !== 200 || !Array.isArray(response) || response.length > job.pageSize) {\n    return fail(\"Clockify did not return the projects page. No project was updated.\");\n  }\n  const projectIds = new Set(job.projectIds);\n  for (const entry of response) {\n    if (\n      typeof entry?.id !== \"string\" ||\n      !/^[a-f0-9]{24}$/i.test(entry.id) ||\n      projectIds.has(entry.id) ||\n      entry.workspaceId !== job.workspace ||\n      entry.archived !== !job.archive ||\n      typeof entry.name !== \"string\" ||\n      !entry.name.toLowerCase().includes(job.name.toLowerCase())\n    ) {\n      return fail(\n        \"Clockify returned projects outside the selected page or repeated a project. No project was updated.\",\n      );\n    }\n    projectIds.add(entry.id);\n  }\n  const more = response.length === job.pageSize;\n  if (more && job.page >= 100)\n    return fail(\"Clockify project pagination did not finish. No project was updated.\");\n  return { ...job, projectIds: [...projectIds], more, page: job.page + 1 };\n}\nreturn {\n  json: collectProjectPage($(\"Prepare the next list page\").item.json, $json.statusCode, $json.body),\n};\n"
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-more",
+      "name": "Are there more pages?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sync-syncro-ticket-status-to-clockify-more",
+              "leftValue": "={{ $json.more===true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-expand",
+      "name": "Prepare the individual updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function projectUpdate(job, id) {\n  return {\n    id,\n    archive: job.archive,\n    workspace: job.workspace,\n    url: \"https://api.clockify.me/api/v1/workspaces/\" + job.workspace + \"/projects/\" + id,\n    payload: { archived: job.archive, isPublic: true },\n  };\n}\n\nconst job = $input.first().json;\nif (!job.ok) return [{ json: job }];\nif (job.projectIds.length === 0) return [{ json: { status: 200, body: [] } }];\nreturn job.projectIds.map((id) => ({\n  json: { ...projectUpdate(job, id), write: true },\n  pairedItem: { item: 0 },\n}));\n"
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-has",
+      "name": "Are there projects to update?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sync-syncro-ticket-status-to-clockify-has",
+              "leftValue": "={{ $json.write===true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-update",
+      "name": "Update each matching project",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        180
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.payload }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 200
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-receipt",
+      "name": "Check Clockify update receipts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function projectReceipt(planned, status, project) {\n  const confirmed =\n    status === 200 &&\n    project?.id === planned.id &&\n    project.workspaceId === planned.workspace &&\n    project.archived === planned.archive &&\n    project.public === true;\n  return confirmed ? { project } : { unconfirmed: planned.id };\n}\n\nfunction projectResponse(receipts) {\n  const updated = receipts.flatMap((receipt) => (receipt.project ? [receipt.project] : []));\n  const unconfirmed = receipts.flatMap((receipt) =>\n    receipt.unconfirmed ? [receipt.unconfirmed] : [],\n  );\n  return unconfirmed.length\n    ? {\n        status: 502,\n        body: {\n          error: \"At least one Clockify update could not be confirmed.\",\n          updated,\n          unconfirmed,\n        },\n      }\n    : { status: 200, body: updated };\n}\n\nconst results = $input\n  .all()\n  .map((item, index) =>\n    projectReceipt(\n      $(\"Are there projects to update?\").itemMatching(index).json,\n      item.json.statusCode,\n      item.json.body,\n    ),\n  );\nreturn [{ json: projectResponse(results) }];\n"
+      }
+    },
+    {
+      "id": "sync-syncro-ticket-status-to-clockify-respond",
+      "name": "Return the update result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        2420,
+        380
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Receive the Syncro ticket": {
+      "main": [
+        [
+          {
+            "node": "Set workspace and check ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set workspace and check ticket": {
+      "main": [
+        [
+          {
+            "node": "Is the ticket valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the ticket valid?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the next list page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the update result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the next list page": {
+      "main": [
+        [
+          {
+            "node": "Find matching Clockify projects",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find matching Clockify projects": {
+      "main": [
+        [
+          {
+            "node": "Collect and verify the projects",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect and verify the projects": {
+      "main": [
+        [
+          {
+            "node": "Are there more pages?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are there more pages?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the next list page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare the individual updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the individual updates": {
+      "main": [
+        [
+          {
+            "node": "Are there projects to update?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are there projects to update?": {
+      "main": [
+        [
+          {
+            "node": "Update each matching project",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the update result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update each matching project": {
+      "main": [
+        [
+          {
+            "node": "Check Clockify update receipts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Clockify update receipts": {
+      "main": [
+        [
+          {
+            "node": "Return the update result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none"
+  }
+}

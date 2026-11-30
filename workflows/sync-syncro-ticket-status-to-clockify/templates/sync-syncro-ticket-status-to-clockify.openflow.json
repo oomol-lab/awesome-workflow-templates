@@ -1,0 +1,218 @@
+{
+  "kind": "open-flow-workflow",
+  "version": 1,
+  "name": "Sync Syncro Ticket Status to Clockify Projects",
+  "content": {
+    "modelVersion": 16,
+    "document": {
+      "bindings": {},
+      "graph": {
+        "nodes": {
+          "n_c06207d00599a8bd": {
+            "inputs": {
+              "headers": {
+                "kind": "value",
+                "value": {
+                  "cache-control": "no-store"
+                }
+              },
+              "statusCode": {
+                "kind": "sources",
+                "sources": [
+                  {
+                    "kind": "node",
+                    "nodeId": "n_2b4a1c762bbcdda3",
+                    "output": "status"
+                  }
+                ]
+              },
+              "body": {
+                "kind": "sources",
+                "sources": [
+                  {
+                    "kind": "node",
+                    "nodeId": "n_2b4a1c762bbcdda3",
+                    "output": "body"
+                  }
+                ]
+              }
+            },
+            "name": "Return the update result",
+            "kind": "webhook-response"
+          },
+          "n_a006592c19dd0da1": {
+            "name": "Receive the Syncro ticket",
+            "kind": "webhook",
+            "bodyFields": [],
+            "method": "POST",
+            "options": {
+              "bodyMode": "any",
+              "responseBody": {
+                "kind": "webhook-response",
+                "nodeId": "n_c06207d00599a8bd",
+                "timeoutMs": 30000
+              }
+            }
+          },
+          "n_2b4a1c762bbcdda3": {
+            "inputs": {
+              "body": {
+                "kind": "sources",
+                "sources": [
+                  {
+                    "kind": "node",
+                    "nodeId": "n_a006592c19dd0da1",
+                    "output": "body"
+                  }
+                ]
+              },
+              "workspace": {
+                "kind": "value",
+                "value": "YOUR_CLOCKIFY_WORKSPACE_ID"
+              },
+              "pageSize": {
+                "kind": "value",
+                "value": 50
+              },
+              "apiKey": {
+                "kind": "unset"
+              }
+            },
+            "name": "Apply the ticket status",
+            "retry": {
+              "maxRetries": 0,
+              "intervalMs": 1000
+            },
+            "kind": "task",
+            "task": {
+              "inputs": [
+                {
+                  "jsonSchema": {},
+                  "nullable": true,
+                  "handle": "body"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "workspace"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "integer"
+                  },
+                  "nullable": false,
+                  "handle": "pageSize"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "apiKey"
+                }
+              ],
+              "outputs": [
+                {
+                  "jsonSchema": {
+                    "type": "integer"
+                  },
+                  "nullable": false,
+                  "handle": "status"
+                },
+                {
+                  "jsonSchema": {},
+                  "nullable": true,
+                  "handle": "body"
+                }
+              ],
+              "name": "Apply the ticket status",
+              "moduleId": "n_577eaf455ddf9077",
+              "capabilities": [
+                {
+                  "kind": "http",
+                  "hosts": [
+                    "api.clockify.me"
+                  ]
+                }
+              ]
+            }
+          },
+          "n_8ddedb09ab521b54": {
+            "name": "Return the result",
+            "kind": "outputs",
+            "outputDefs": [
+              {
+                "jsonSchema": {
+                  "type": "integer"
+                },
+                "nullable": false,
+                "handle": "status"
+              },
+              {
+                "jsonSchema": {},
+                "nullable": true,
+                "handle": "body"
+              }
+            ],
+            "outputMappings": {
+              "status": {
+                "kind": "sources",
+                "sources": [
+                  {
+                    "kind": "node",
+                    "nodeId": "n_2b4a1c762bbcdda3",
+                    "output": "status"
+                  }
+                ]
+              },
+              "body": {
+                "kind": "sources",
+                "sources": [
+                  {
+                    "kind": "node",
+                    "nodeId": "n_2b4a1c762bbcdda3",
+                    "output": "body"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "edges": [
+          {
+            "source": "n_a006592c19dd0da1",
+            "target": "n_2b4a1c762bbcdda3"
+          },
+          {
+            "source": "n_2b4a1c762bbcdda3",
+            "target": "n_c06207d00599a8bd"
+          },
+          {
+            "source": "n_c06207d00599a8bd",
+            "target": "n_8ddedb09ab521b54"
+          }
+        ]
+      }
+    },
+    "modules": {
+      "n_577eaf455ddf9077": {
+        "name": "Apply the ticket status",
+        "imports": [],
+        "source": "function prepareTicket(body, workspace, pageSize) {\n  const fail = (status, error) => ({ ok: false, more: false, status, body: { error } });\n  if (\n    typeof workspace !== \"string\" ||\n    !/^[a-f0-9]{24}$/i.test(workspace) ||\n    !Number.isInteger(pageSize) ||\n    pageSize < 1 ||\n    pageSize > 50\n  ) {\n    return fail(503, \"Configure the Clockify workspace.\");\n  }\n  const ticket = body?.attributes;\n  const ticketKey = (value) =>\n    typeof value === \"number\"\n      ? Number.isSafeInteger(value) && value > 0\n        ? String(value)\n        : \"\"\n      : typeof value === \"string\" && /^[\\dA-Za-z_-]{1,64}$/.test(value)\n        ? value\n        : \"\";\n  const number = ticketKey(ticket?.number),\n    id = ticketKey(ticket?.id);\n  if (\n    !number ||\n    !id ||\n    typeof ticket?.status !== \"string\" ||\n    !ticket.status.trim() ||\n    typeof ticket.customer_business_then_name !== \"string\" ||\n    !ticket.customer_business_then_name.trim()\n  ) {\n    return fail(400, \"Expected the Syncro ticket status, number, customer and record ID.\");\n  }\n  const name = \"Ticket \" + number + \" - \" + ticket.customer_business_then_name + \" [\" + id + \"]\";\n  if (name.length > 250) return fail(400, \"The ticket project lookup name is too long.\");\n  return {\n    ok: true,\n    workspace,\n    pageSize,\n    name,\n    archive: ticket.status === \"Resolved\",\n    page: 1,\n    projectIds: [],\n  };\n}\n\nfunction projectListUrl(job) {\n  return (\n    \"https://api.clockify.me/api/v1/workspaces/\" +\n    job.workspace +\n    \"/projects?name=\" +\n    encodeURIComponent(job.name) +\n    \"&archived=\" +\n    !job.archive +\n    \"&page=\" +\n    job.page +\n    \"&page-size=\" +\n    job.pageSize\n  );\n}\n\nfunction collectProjectPage(job, status, response) {\n  const fail = (error) => ({ ok: false, more: false, status: 502, body: { error } });\n  if (status !== 200 || !Array.isArray(response) || response.length > job.pageSize) {\n    return fail(\"Clockify did not return the projects page. No project was updated.\");\n  }\n  const projectIds = new Set(job.projectIds);\n  for (const entry of response) {\n    if (\n      typeof entry?.id !== \"string\" ||\n      !/^[a-f0-9]{24}$/i.test(entry.id) ||\n      projectIds.has(entry.id) ||\n      entry.workspaceId !== job.workspace ||\n      entry.archived !== !job.archive ||\n      typeof entry.name !== \"string\" ||\n      !entry.name.toLowerCase().includes(job.name.toLowerCase())\n    ) {\n      return fail(\n        \"Clockify returned projects outside the selected page or repeated a project. No project was updated.\",\n      );\n    }\n    projectIds.add(entry.id);\n  }\n  const more = response.length === job.pageSize;\n  if (more && job.page >= 100)\n    return fail(\"Clockify project pagination did not finish. No project was updated.\");\n  return { ...job, projectIds: [...projectIds], more, page: job.page + 1 };\n}\n\nfunction projectUpdate(job, id) {\n  return {\n    id,\n    archive: job.archive,\n    workspace: job.workspace,\n    url: \"https://api.clockify.me/api/v1/workspaces/\" + job.workspace + \"/projects/\" + id,\n    payload: { archived: job.archive, isPublic: true },\n  };\n}\n\nfunction projectReceipt(planned, status, project) {\n  const confirmed =\n    status === 200 &&\n    project?.id === planned.id &&\n    project.workspaceId === planned.workspace &&\n    project.archived === planned.archive &&\n    project.public === true;\n  return confirmed ? { project } : { unconfirmed: planned.id };\n}\n\nfunction projectResponse(receipts) {\n  const updated = receipts.flatMap((receipt) => (receipt.project ? [receipt.project] : []));\n  const unconfirmed = receipts.flatMap((receipt) =>\n    receipt.unconfirmed ? [receipt.unconfirmed] : [],\n  );\n  return unconfirmed.length\n    ? {\n        status: 502,\n        body: {\n          error: \"At least one Clockify update could not be confirmed.\",\n          updated,\n          unconfirmed,\n        },\n      }\n    : { status: 200, body: updated };\n}\n\nexport default async ({ body, workspace, pageSize, apiKey }, context) => {\n  let job = prepareTicket(body, workspace, pageSize);\n  if (!job.ok) return { status: job.status, body: job.body };\n  if (typeof apiKey !== \"string\" || !apiKey.trim())\n    return { status: 503, body: { error: \"Configure the Clockify API key.\" } };\n  const headers = { \"X-Api-Key\": apiKey, Accept: \"application/json\" };\n  async function clockify(url, method, payload) {\n    try {\n      const reply = await context.fetch(url, {\n        method,\n        redirect: \"manual\",\n        headers: payload ? { ...headers, \"Content-Type\": \"application/json\" } : headers,\n        ...(payload ? { body: JSON.stringify(payload) } : {}),\n      });\n      return { status: reply.status, body: await reply.json() };\n    } catch {\n      return { status: 0, body: null };\n    }\n  }\n  do {\n    const page = await clockify(projectListUrl(job), \"GET\");\n    job = collectProjectPage(job, page.status, page.body);\n    if (!job.ok) return { status: job.status, body: job.body };\n  } while (job.more);\n  const planned = job.projectIds.map((id) => projectUpdate(job, id));\n  const receipts = [];\n  for (let start = 0; start < planned.length; start += 5) {\n    receipts.push(\n      ...(await Promise.all(\n        planned.slice(start, start + 5).map(async (item) => {\n          const result = await clockify(item.url, \"PUT\", item.payload);\n          return projectReceipt(item, result.status, result.body);\n        }),\n      )),\n    );\n  }\n  return projectResponse(receipts);\n};\n"
+      }
+    },
+    "features": [
+      "webhook-any-body"
+    ]
+  },
+  "presentation": {
+    "designer": {
+      "version": 1,
+      "flow": {
+        "direction": "vertical"
+      }
+    }
+  }
+}
