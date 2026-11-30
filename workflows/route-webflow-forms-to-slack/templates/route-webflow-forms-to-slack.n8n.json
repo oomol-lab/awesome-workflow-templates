@@ -1,0 +1,813 @@
+{
+  "name": "Route Webflow Forms to Slack",
+  "nodes": [
+    {
+      "id": "route-webflow-forms-to-slack-hook",
+      "name": "Receive the Webflow submission",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "webflow-form-to-slack",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "position": [
+        0,
+        230
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-admit",
+      "name": "Verify the Webflow signature and site",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function verifyWebflowSubmission(body, headers, siteId, signingSecret, now, crypto) {\n  const failure = (status, error) => ({ status, response: { error }, submission: null });\n  const identifier = /^[0-9a-f]{24}$/i;\n  if (!identifier.test(siteId) || typeof signingSecret !== \"string\" || signingSecret.length < 16) {\n    return failure(503, \"Configure the Webflow site ID and signing secret.\");\n  }\n  const timestamp = headers?.[\"x-webflow-timestamp\"];\n  const signature = headers?.[\"x-webflow-signature\"];\n  if (\n    typeof timestamp !== \"string\" ||\n    !/^[0-9]{13}$/.test(timestamp) ||\n    Math.abs(now - Number(timestamp)) > 300000 ||\n    typeof signature !== \"string\" ||\n    !/^[0-9a-f]{64}$/i.test(signature) ||\n    body === null ||\n    typeof body !== \"object\" ||\n    Array.isArray(body)\n  ) {\n    return failure(401, \"Invalid Webflow signature or timestamp.\");\n  }\n  const hex = crypto\n    .createHmac(\"sha256\", signingSecret)\n    .update(timestamp + \":\" + JSON.stringify(body), \"utf8\")\n    .digest(\"hex\");\n  const normalized = signature.toLowerCase();\n  let difference = 0;\n  for (let i = 0; i < 64; i++) difference |= hex.charCodeAt(i) ^ normalized.charCodeAt(i);\n  if (difference !== 0) return failure(401, \"Invalid Webflow signature or timestamp.\");\n  const entry = body.payload;\n  if (body.triggerType !== \"form_submission\" || entry?.siteId !== siteId) {\n    return failure(403, \"This webhook accepts form submissions for the configured Webflow site.\");\n  }\n  if (\n    typeof entry.id !== \"string\" ||\n    !identifier.test(entry.id) ||\n    typeof entry.name !== \"string\" ||\n    !entry.data ||\n    typeof entry.data !== \"object\" ||\n    Array.isArray(entry.data)\n  ) {\n    return failure(400, \"The signed submission is missing its ID, form name, or field data.\");\n  }\n  const name = entry.name.trim().toLowerCase().replace(/\\s+/g, \"-\");\n  if (!/^[a-z0-9_-]{1,80}$/.test(name))\n    return failure(400, \"The form name must normalize to a valid Slack channel name.\");\n  const escape = (value) =>\n    value.replaceAll(\"&\", \"&amp;\").replaceAll(\"<\", \"&lt;\").replaceAll(\">\", \"&gt;\");\n  const fields = Object.entries(entry.data).map(\n    ([label, value]) =>\n      escape(label) + \": \" + escape(typeof value === \"string\" ? value : JSON.stringify(value)),\n  );\n  const text = \"New form submission: \" + escape(entry.name) + \"\\n\" + fields.join(\"\\n\");\n  if (text.length > 39000)\n    return failure(400, \"The submission is too long for a complete Slack message.\");\n  return {\n    status: 200,\n    response: { accepted: true },\n    submission: { key: siteId + \":\" + entry.id, id: entry.id, name, text },\n  };\n}\n\nconst crypto = require(\"crypto\");\nconst siteId = \"YOUR_WEBFLOW_SITE_ID\";\nlet secret;\ntry {\n  secret = $env.WEBFLOW_WEBHOOK_SECRET;\n} catch {}\nconst { body, headers } = $input.first().json;\nconst result = verifyWebflowSubmission(body, headers, siteId, secret, Date.now(), crypto);\nreturn [{ json: { ...result, work: false } }];\n"
+      },
+      "position": [
+        215,
+        230
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-valid",
+      "name": "Is this an accepted submission?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.submission }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        430,
+        230
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-prior",
+      "name": "Look up the submission ID",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "mode": "id",
+          "__rl": true,
+          "value": "YOUR_WEBFLOW_DELIVERY_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $(\"Verify the Webflow signature and site\").first().json.submission.key }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "position": [
+        645,
+        230
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "route-webflow-forms-to-slack-newer",
+      "name": "Is this a new submission?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ !$json.request_key }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        860,
+        230
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-reserve",
+      "name": "Reserve this submission ID",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "mode": "id",
+          "__rl": true,
+          "value": "YOUR_WEBFLOW_DELIVERY_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_key": "={{ $(\"Verify the Webflow signature and site\").first().json.submission.key }}",
+            "status": "reserved",
+            "receipt": ""
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        1075,
+        230
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-duplicates",
+      "name": "Acknowledge the duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { status: 200, response: { accepted: true, duplicate: true }, work: false } }];\n"
+      },
+      "position": [
+        1290,
+        230
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-accepted",
+      "name": "Acknowledge the reserved submission",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "if (\n  $input.first().json.request_key !==\n  $(\"Verify the Webflow signature and site\").first().json.submission.key\n)\n  throw new Error(\"Could not reserve the submission.\");\nreturn [{ json: { status: 200, response: { accepted: true }, work: true } }];\n"
+      },
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-ack",
+      "name": "Acknowledge the Webflow request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        215,
+        400
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-work",
+      "name": "Should Slack delivery begin?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.work }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        430,
+        400
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-list",
+      "name": "List open public Slack channels",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.list",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "types",
+              "value": "public_channel"
+            },
+            {
+              "name": "exclude_archived",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "cursor",
+                    "value": "={{ $response.body?.response_metadata?.next_cursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.body?.ok !== true || !$response.body?.response_metadata?.next_cursor }}",
+              "limitPagesFetched": true,
+              "maxRequests": 100,
+              "requestInterval": 200
+            }
+          }
+        }
+      },
+      "position": [
+        645,
+        400
+      ],
+      "retryOnFail": false
+    },
+    {
+      "id": "route-webflow-forms-to-slack-find",
+      "name": "Find the form channel and general",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function slackId(value) {\n  return typeof value === \"string\" && /^[CG][A-Z0-9]{8,31}$/.test(value);\n}\nfunction slackPage(previous, response, submission) {\n  if (response?.ok !== true || !Array.isArray(response.channels))\n    throw new Error(\"Slack channel discovery failed.\");\n  const state = previous ?? { target: \"\", general: \"\", cursor: \"\", pages: 0, seen: [] };\n  state.pages++;\n  const qualify = (channel) =>\n    channel.is_channel === true &&\n    channel.is_private === false &&\n    channel.is_archived === false &&\n    !channel.is_ext_shared &&\n    slackId(channel.id);\n  for (const channel of response.channels) {\n    if (!channel || typeof channel !== \"object\")\n      throw new Error(\"Slack channel listing was malformed.\");\n    if (!qualify(channel)) {\n      if (channel.name === submission.name)\n        throw new Error(\"The matching Slack channel is unavailable or externally shared.\");\n      continue;\n    }\n    if (channel.is_general) {\n      if (state.general && state.general !== channel.id)\n        throw new Error(\"Slack returned multiple general channels.\");\n      state.general = channel.id;\n    }\n    if (channel.name === submission.name) {\n      if (state.target && state.target !== channel.id)\n        throw new Error(\"Slack returned multiple matching channels.\");\n      state.target = channel.id;\n    }\n  }\n  const cursor = response.response_metadata?.next_cursor ?? \"\";\n  if (\n    typeof cursor !== \"string\" ||\n    cursor.length > 2000 ||\n    (cursor && (state.pages >= 100 || state.seen.includes(cursor)))\n  )\n    throw new Error(\"Slack channel listing did not finish.\");\n  if (cursor) state.seen.push(cursor);\n  state.cursor = cursor;\n  return state;\n}\n\nconst submission = $(\"Verify the Webflow signature and site\").first().json.submission;\nlet found = null;\nfor (const { json } of $input.all()) found = slackPage(found, json.body, submission);\nif (!found || found.cursor) throw new Error(\"Slack channel listing did not finish.\");\nif (!found.target && !found.general)\n  throw new Error(\"The workspace-wide Slack channel was not found.\");\nreturn [{ json: found }];\n"
+      },
+      "position": [
+        860,
+        400
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-exists",
+      "name": "Does the form channel exist?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.target }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1075,
+        400
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-create",
+      "name": "Create the form channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/conversations.create",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify(({name:$(\"Verify the Webflow signature and site\").first().json.submission.name,is_private:false})) }}",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        1290,
+        400
+      ],
+      "retryOnFail": false
+    },
+    {
+      "id": "route-webflow-forms-to-slack-created",
+      "name": "Verify the new channel and prepare its announcement",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function slackId(value) {\n  return typeof value === \"string\" && /^[CG][A-Z0-9]{8,31}$/.test(value);\n}\nfunction createdSlackChannel(response, submission) {\n  const channel = response?.channel;\n  if (\n    response?.ok !== true ||\n    !slackId(channel?.id) ||\n    channel.name !== submission.name ||\n    channel.is_private !== false ||\n    channel.is_archived !== false ||\n    channel.is_ext_shared\n  ) {\n    throw new Error(\n      \"Slack did not confirm the new channel. Check Slack before replaying this submission.\",\n    );\n  }\n  return channel.id;\n}\nfunction slackAnnouncement(general, channel) {\n  return {\n    channel: general,\n    text: \"A new Webflow form channel was created: <#\" + channel + \">\",\n    unfurl_links: false,\n    unfurl_media: false,\n  };\n}\n\nconst channel = createdSlackChannel(\n  $input.first().json.body,\n  $(\"Verify the Webflow signature and site\").first().json.submission,\n);\nconst request = slackAnnouncement(\n  $(\"Find the form channel and general\").first().json.general,\n  channel,\n);\nreturn [{ json: { channel, request } }];\n"
+      },
+      "position": [
+        0,
+        570
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-announce",
+      "name": "Announce the channel in general",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request) }}",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        215,
+        570
+      ],
+      "retryOnFail": false
+    },
+    {
+      "id": "route-webflow-forms-to-slack-notice",
+      "name": "Verify the general announcement",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function confirmedSlackMessage(response, channel) {\n  if (\n    response?.ok !== true ||\n    response.channel !== channel ||\n    typeof response.ts !== \"string\" ||\n    !/^\\d+\\.\\d+$/.test(response.ts)\n  ) {\n    throw new Error(\n      \"Slack did not confirm the message. Check Slack before replaying this submission.\",\n    );\n  }\n  return response.ts;\n}\n\nconst { channel, request } = $(\"Verify the new channel and prepare its announcement\").first().json;\nreturn [\n  {\n    json: {\n      channel,\n      announcementTs: confirmedSlackMessage($input.first().json.body, request.channel),\n    },\n  },\n];\n"
+      },
+      "position": [
+        430,
+        570
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-prepare",
+      "name": "Prepare the form message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function slackSubmissionMessage(channel, submission) {\n  return {\n    channel,\n    text: submission.text,\n    mrkdwn: false,\n    parse: \"none\",\n    link_names: false,\n    unfurl_links: false,\n    unfurl_media: false,\n  };\n}\n\nconst notice = $(\"Verify the general announcement\").isExecuted\n  ? $(\"Verify the general announcement\").first().json\n  : null;\nconst channel = notice?.channel ?? $(\"Find the form channel and general\").first().json.target;\nreturn [\n  {\n    json: {\n      request: slackSubmissionMessage(\n        channel,\n        $(\"Verify the Webflow signature and site\").first().json.submission,\n      ),\n      channel,\n      announcementTs: notice?.announcementTs ?? \"\",\n    },\n  },\n];\n"
+      },
+      "position": [
+        645,
+        570
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-post",
+      "name": "Post to the form channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request) }}",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        860,
+        570
+      ],
+      "retryOnFail": false
+    },
+    {
+      "id": "route-webflow-forms-to-slack-check",
+      "name": "Verify the Slack receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function confirmedSlackMessage(response, channel) {\n  if (\n    response?.ok !== true ||\n    response.channel !== channel ||\n    typeof response.ts !== \"string\" ||\n    !/^\\d+\\.\\d+$/.test(response.ts)\n  ) {\n    throw new Error(\n      \"Slack did not confirm the message. Check Slack before replaying this submission.\",\n    );\n  }\n  return response.ts;\n}\n\nconst { channel, announcementTs } = $(\"Prepare the form message\").first().json;\nconst messageTs = confirmedSlackMessage($input.first().json.body, channel);\nreturn [\n  {\n    json: {\n      submissionId: $(\"Verify the Webflow signature and site\").first().json.submission.id,\n      channel,\n      announcementTs,\n      messageTs,\n    },\n  },\n];\n"
+      },
+      "position": [
+        1075,
+        570
+      ]
+    },
+    {
+      "id": "route-webflow-forms-to-slack-sent",
+      "name": "Record the successful Slack delivery",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "mode": "id",
+          "__rl": true,
+          "value": "YOUR_WEBFLOW_DELIVERY_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $(\"Verify the Webflow signature and site\").first().json.submission.key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "sent",
+            "receipt": "={{ JSON.stringify($json) }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        1290,
+        570
+      ]
+    }
+  ],
+  "connections": {
+    "Receive the Webflow submission": {
+      "main": [
+        [
+          {
+            "node": "Verify the Webflow signature and site",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the Webflow signature and site": {
+      "main": [
+        [
+          {
+            "node": "Is this an accepted submission?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this an accepted submission?": {
+      "main": [
+        [
+          {
+            "node": "Look up the submission ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge the Webflow request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up the submission ID": {
+      "main": [
+        [
+          {
+            "node": "Is this a new submission?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this a new submission?": {
+      "main": [
+        [
+          {
+            "node": "Reserve this submission ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge the duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve this submission ID": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the reserved submission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the reserved submission": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the Webflow request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the duplicate": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the Webflow request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the Webflow request": {
+      "main": [
+        [
+          {
+            "node": "Should Slack delivery begin?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Slack delivery begin?": {
+      "main": [
+        [
+          {
+            "node": "List open public Slack channels",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "List open public Slack channels": {
+      "main": [
+        [
+          {
+            "node": "Find the form channel and general",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the form channel and general": {
+      "main": [
+        [
+          {
+            "node": "Does the form channel exist?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Does the form channel exist?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the form message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create the form channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create the form channel": {
+      "main": [
+        [
+          {
+            "node": "Verify the new channel and prepare its announcement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the new channel and prepare its announcement": {
+      "main": [
+        [
+          {
+            "node": "Announce the channel in general",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Announce the channel in general": {
+      "main": [
+        [
+          {
+            "node": "Verify the general announcement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the general announcement": {
+      "main": [
+        [
+          {
+            "node": "Prepare the form message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the form message": {
+      "main": [
+        [
+          {
+            "node": "Post to the form channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to the form channel": {
+      "main": [
+        [
+          {
+            "node": "Verify the Slack receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the Slack receipt": {
+      "main": [
+        [
+          {
+            "node": "Record the successful Slack delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}
