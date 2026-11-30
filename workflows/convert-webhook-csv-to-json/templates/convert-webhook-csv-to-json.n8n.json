@@ -1,0 +1,237 @@
+{
+  "name": "Convert Webhook CSV to JSON",
+  "nodes": [
+    {
+      "name": "Receive CSV",
+      "id": "convert-webhook-csv-to-json-hook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tool/csv-to-json",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true,
+          "binaryPropertyName": "data"
+        }
+      },
+      "position": [
+        0,
+        220
+      ]
+    },
+    {
+      "name": "Convert CSV and prepare the response",
+      "id": "convert-webhook-csv-to-json-parse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function csvRequest(headers, files) {\n  const media = String(headers?.[\"content-type\"] ?? \"\")\n    .split(\";\", 1)[0]\n    .trim()\n    .toLowerCase();\n  if (headers?.[\"content-encoding\"] && headers[\"content-encoding\"].toLowerCase() !== \"identity\") {\n    return { error: \"unsupported_encoding\" };\n  }\n\n  const upload = media === \"multipart/form-data\";\n  const wrapped = upload || media === \"text/csv\";\n  if (media !== \"text/plain\" && !wrapped) return { error: \"unsupported_media\" };\n\n  const keys = Object.keys(files ?? {});\n  if (keys.length !== 1) return { error: upload ? \"expected_one_file\" : \"missing_csv\" };\n  const file = files[keys[0]];\n  if (upload) {\n    const type = String(file?.mimeType ?? \"\")\n      .split(\";\", 1)[0]\n      .trim()\n      .toLowerCase();\n    const csvTypes = [\"text/csv\", \"application/csv\"];\n    const uploadTypes = [\"\", \"application/octet-stream\", \"text/plain\", \"application/vnd.ms-excel\"];\n    if (\n      !csvTypes.includes(type) &&\n      !(uploadTypes.includes(type) && /\\.csv$/i.test(file?.fileName ?? \"\"))\n    ) {\n      return { error: \"unsupported_file\" };\n    }\n  }\n  return { key: keys[0], wrapped };\n}\n\nfunction csvDelimiter(text) {\n  let quoted = false;\n  let semicolon = false;\n  for (const char of text) {\n    if (char === '\"') quoted = !quoted;\n    if (quoted) continue;\n    if (char === \"\\r\" || char === \"\\n\") break;\n    if (char === \",\") return \",\";\n    if (char === \";\") semicolon = true;\n  }\n  return semicolon ? \";\" : \",\";\n}\n\nfunction csvRecords(text, delimiter, omitEmpty) {\n  const rows = [];\n  let headers;\n  let row = [];\n  let value = \"\";\n  let state = \"start\";\n\n  function pushField() {\n    row.push(value);\n    value = \"\";\n    state = \"start\";\n  }\n\n  function pushRow() {\n    pushField();\n    if (!headers) {\n      if (row.some((key) => !key.trim()) || new Set(row).size !== row.length)\n        throw Error(\"invalid_csv\");\n      headers = row;\n    } else {\n      if (row.length !== headers.length) throw Error(\"invalid_csv\");\n      rows.push(\n        Object.fromEntries(\n          headers.flatMap((key, index) =>\n            omitEmpty && row[index] === \"\" ? [] : [[key, row[index]]],\n          ),\n        ),\n      );\n    }\n    row = [];\n  }\n\n  for (let index = 0; index < text.length; index++) {\n    const char = text[index];\n    if (state === \"quoted\") {\n      if (char !== '\"') value += char;\n      else if (text[index + 1] === '\"') {\n        value += '\"';\n        index++;\n      } else state = \"after_quote\";\n      continue;\n    }\n    if (char === delimiter) pushField();\n    else if (char === \"\\r\" || char === \"\\n\") {\n      if (char === \"\\r\" && text[index + 1] === \"\\n\") index++;\n      pushRow();\n    } else if (char === '\"' && state === \"start\") state = \"quoted\";\n    else {\n      if (state === \"after_quote\" || char === '\"') throw Error(\"invalid_csv\");\n      value += char;\n      state = \"unquoted\";\n    }\n  }\n  if (state === \"quoted\") throw Error(\"invalid_csv\");\n  if (row.length || state !== \"start\") pushRow();\n  if (!rows.length) throw Error(\"missing_rows\");\n  return rows;\n}\nconst item = $input.first();\nconst emit = (json) => [{ json, pairedItem: { item: 0 } }];\nconst fail = (alert) =>\n  emit({\n    code: 500,\n    alert,\n    body: {\n      status: \"error\",\n      data: \"There was a problem converting your CSV. Please refresh the page and try again.\",\n    },\n  });\nconst request = csvRequest(item.json.headers, item.binary);\nif (request.error) return fail(request.error);\nlet bytes;\ntry {\n  bytes = await helpers.getBinaryDataBuffer(0, request.key);\n} catch {\n  return fail(\"missing_csv\");\n}\nif (!bytes.length || bytes.length > 1048576) return fail(\"invalid_size\");\nconst text = bytes.toString(\"utf8\");\nif (!Buffer.from(text, \"utf8\").equals(bytes) || text.includes(\"\\0\")) return fail(\"invalid_utf8\");\nconst csv = text.replace(/^\\uFEFF/, \"\");\ntry {\n  const data = csvRecords(csv, request.wrapped ? \",\" : csvDelimiter(csv), request.wrapped);\n  return emit({ code: 200, body: request.wrapped ? { status: \"OK\", data } : data });\n} catch (error) {\n  return fail(error.message === \"missing_rows\" ? \"missing_rows\" : \"invalid_csv\");\n}\n"
+      },
+      "position": [
+        235,
+        220
+      ]
+    },
+    {
+      "name": "Return the JSON response",
+      "id": "convert-webhook-csv-to-json-response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.code }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        470,
+        220
+      ]
+    },
+    {
+      "name": "Did conversion fail?",
+      "id": "convert-webhook-csv-to-json-failed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "leftValue": ""
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.code === 500 }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        705,
+        220
+      ]
+    },
+    {
+      "name": "Set the Slack error channel",
+      "id": "convert-webhook-csv-to-json-alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const channel = \"YOUR_SLACK_CHANNEL_ID\";\nif (!/^[CG][A-Z0-9]{8,}$/.test(channel)) throw Error(\"Configure the Slack error channel ID.\");\nreturn [\n  {\n    json: {\n      channel,\n      text: [\n        \"Error in CSV to JSON tool\",\n        \"Category: \" + $input.first().json.alert,\n        \"Time: \" + new Date().toISOString(),\n        \"Execution ID: \" + $execution.id,\n      ].join(\"\\n\"),\n      unfurl_links: false,\n      unfurl_media: false,\n    },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        940,
+        220
+      ]
+    },
+    {
+      "name": "Notify Slack of the conversion error",
+      "id": "convert-webhook-csv-to-json-send",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1175,
+        220
+      ]
+    },
+    {
+      "name": "Confirm the Slack notification",
+      "id": "convert-webhook-csv-to-json-confirm",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const expected = $(\"Set the Slack error channel\").itemMatching(0).json.channel;\nconst { ok, channel, ts } = $input.first().json;\nif (ok !== true || channel !== expected || typeof ts !== \"string\" || !/^\\d+\\.\\d+$/.test(ts)) {\n  throw Error(\"Slack did not confirm the alert. Check the destination before resending.\");\n}\nreturn [{ json: { channel, ts }, pairedItem: { item: 0 } }];\n"
+      },
+      "position": [
+        1410,
+        220
+      ]
+    }
+  ],
+  "connections": {
+    "Receive CSV": {
+      "main": [
+        [
+          {
+            "node": "Convert CSV and prepare the response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert CSV and prepare the response": {
+      "main": [
+        [
+          {
+            "node": "Return the JSON response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return the JSON response": {
+      "main": [
+        [
+          {
+            "node": "Did conversion fail?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did conversion fail?": {
+      "main": [
+        [
+          {
+            "node": "Set the Slack error channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the Slack error channel": {
+      "main": [
+        [
+          {
+            "node": "Notify Slack of the conversion error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Slack of the conversion error": {
+      "main": [
+        [
+          {
+            "node": "Confirm the Slack notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}

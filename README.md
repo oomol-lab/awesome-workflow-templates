@@ -1410,6 +1410,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Compare Gemini and Claude PDF Extraction](workflows/compare-gemini-and-claude-pdf-extraction/) - Use one Google Drive PDF and the same prompt to compare the extraction results from Gemini and Claude.
 - [Download Generated PDFMonkey Documents](workflows/download-pdfmonkey-documents/) - Verify PDFMonkey callbacks and pass the generated PDF to the next step in n8n.
 - [Transcribe Bank Statements and Extract Deposits](workflows/extract-deposits-from-drive-bank-statements/) - Turn each page of a Google Drive bank statement into Markdown and extract the deposit rows.
+- [Convert Webhook CSV to JSON](workflows/convert-webhook-csv-to-json/) - Convert an uploaded CSV or plain-text CSV to JSON in the same webhook response.
 
 ## Events
 
