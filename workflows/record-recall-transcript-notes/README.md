@@ -1,33 +1,45 @@
 # Record Recall Transcript Notes
 
-Save verified live transcript segments and create meeting notes when a keyword is spoken.
+Store finalized Recall transcripts in PostgreSQL and capture a factual note when a speaker says `Jimmy`.
 
 <!-- template-actions:start -->
-[![View in Open Flow](../../assets/view-in-openflow.svg)](https://openflow.run/templates/record-recall-transcript-notes/) [![n8n JSON](../../assets/n8n-json.svg)](templates/record-recall-transcript-notes.n8n.json)
+[![n8n JSON](../../assets/n8n-json.svg)](templates/record-recall-transcript-notes.n8n.json)
 <!-- template-actions:end -->
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="preview-dark.png">
-  <img alt="Open Flow workflow" src="preview-light.png">
-</picture>
 
 ## Setup
 
-Follow the Recall real-time transcription documentation for the bot request. Configure PostgreSQL credentials and create these tables:
+1. Run the workflow on a trusted, self-hosted n8n instance. Set `RECALL_WORKSPACE_SECRET` to the Recall workspace verification secret, allow the Code node to read it with `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`, and allow the `crypto` builtin in the JavaScript task runner with `NODE_FUNCTION_ALLOW_BUILTIN=crypto`. Restrict workflow editing on this instance to trusted users. [Recall signature setup](https://docs.recall.ai/docs/authenticating-requests-from-recallai)
+2. Create these PostgreSQL tables or reuse the existing tables with this schema. Assign the same PostgreSQL credential to **Store transcript event**, **Read transcript history**, **Complete event without a note**, and **Save note and complete event**.
 
-CREATE TABLE meeting_utterances (event_id text PRIMARY KEY, bot_id text NOT NULL, speaker text NOT NULL, words text NOT NULL, relative_seconds double precision NOT NULL, note_status text NOT NULL DEFAULT 'pending');
-CREATE TABLE meeting_notes (event_id text PRIMARY KEY, bot_id text NOT NULL, note text NOT NULL);
+   ```sql
+   CREATE TABLE meeting_utterances (
+     event_id text PRIMARY KEY,
+     bot_id text NOT NULL,
+     speaker text NOT NULL,
+     words text NOT NULL,
+     relative_seconds double precision NOT NULL,
+     note_status text NOT NULL DEFAULT 'pending'
+   );
+   CREATE INDEX meeting_utterances_bot_time
+     ON meeting_utterances (bot_id, relative_seconds, event_id);
+   CREATE TABLE meeting_notes (
+     event_id text PRIMARY KEY,
+     bot_id text NOT NULL,
+     note text NOT NULL
+   );
+   ```
+
+3. Assign an OpenAI credential to **Extract meeting note**. The model is set in **Prepare factual note request**. Activate the workflow and give your Recall bot the production URL from **Recall transcript webhook**, under `recording_config.realtime_endpoints` with only `transcript.data` selected. Configure the bot separately. [Recall live transcription](https://docs.recall.ai/docs/bot-real-time-transcription)
 
 ## Behavior
 
-When a segment contains Jimmy, the model may save a note using that bot's ordered transcript. Replayed pending events can resume; completed events are skipped. Avoid overlapping runs for the same bot. Meeting content is sent to the selected model and stored in PostgreSQL; review the resulting notes. This component does not create Recall bots.
+The webhook verifies the original request bytes and checks the signature timestamp before writing. It replies with a receipt after PostgreSQL accepts the transcript. A replay of a completed webhook ID receives a receipt and skips further processing.
 
-<details>
-<summary>In n8n</summary>
+When a finalized utterance contains the case-sensitive keyword `Jimmy`, the workflow sends the verified words recorded for that bot up through the utterance, in time order, to OpenAI. It saves at most one note for that webhook ID. The workflow checks that the model supplies an exact supporting excerpt before saving the note. The model can indicate that there is nothing substantive to record.
 
-Configure a Recall bot separately with recording_config.transcript.provider.recallai_streaming and a recording_config.realtime_endpoints webhook subscribed to transcript.data, pointing to the n8n webhook. Use a Recall workspace verification secret and set RECALL_WORKSPACE_SECRET in the n8n runtime. Self-hosted n8n must allow the Node crypto builtin in its Code task runner (NODE_FUNCTION_ALLOW_BUILTIN=crypto) and allow this environment variable in nodes. In n8n set Choose mode relay to false for direct AI and PostgreSQL notes, or true to forward to Open Flow after verification and storage. In relay mode configure the Open Flow URL, Supabase read-only management connection and project reference, Supabase REST project URL, credentials and persistent State. Both paths must use the same Supabase PostgreSQL database. The REST role must insert and read meeting_notes and select and update meeting_utterances. Restrict the Open Flow webhook to the n8n sender through a private network or authenticated gateway; it has no built-in caller authentication. Configure an available model in the selected mode. The n8n receiver verifies Recall's raw-body signature before parsing, stores each finalized utterance once by webhook ID, acknowledges the callback, and processes it asynchronously. If processing fails after acknowledgement, inspect and retry the n8n execution from the stored event; a stale signed callback cannot pass verification again.
+If the model or database fails after acknowledgement, inspect the pending row in `meeting_utterances`. A fresh, correctly signed delivery of the same event can resume processing. Recall stops automatic retries after it receives a successful acknowledgement, so investigate pending events in PostgreSQL. If you choose to retain failed execution data for debugging, it can contain meeting transcripts.
 
-</details>
+Use this workflow only for meetings you are authorized to transcribe and send to the model. It sends speaker names and words to OpenAI and stores transcripts and notes in PostgreSQL. The webhook response contains only receipt status. Execution data retention is off by default. Database access and retention remain under your control.
 
 <details>
 <summary>Inspiration &amp; credits</summary>
@@ -36,7 +48,7 @@ Adapted from [AI Agent for realtime insights on meetings](https://github.com/ene
 
 Source collection notice: © 2024–2026 Enes Cingoz, [CC BY 4.0](https://github.com/enescingoz/awesome-n8n-templates/blob/827110332c21cbe000ab13f6d292d5adb1f1f8db/LICENSE). The source credits [Mark Shcherbakov](https://www.linkedin.com/in/marklowcoding/) from the [5minAI community](https://www.skool.com/5minai); it does not identify a separate template license. See [repository licensing](../../README.md#licensing) for the scope of OOMOL contributions and third-party material.
 
-Changes from source: Verify current Recall webhook signatures, replace the retired Assistants API with a structured AI agent, isolate the transcript receiver and note path, and add durable event tracking and idempotent note writes. Bot creation remains a separate setup step.
+Changes from source: Verify current Recall signatures, save finalized utterances by webhook ID, and use the Responses API to draft factual notes from the matching bot’s transcript. Bot creation stays separate.
 
 Collection license notice:
 
