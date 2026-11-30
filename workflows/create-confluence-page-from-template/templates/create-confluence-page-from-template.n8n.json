@@ -1,0 +1,587 @@
+{
+  "name": "Create a Confluence Page from a Template",
+  "nodes": [
+    {
+      "id": "create-confluence-page-from-template-hook",
+      "name": "Receive Confluence page values",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "confluence-template-page",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-settings",
+      "name": "Set the template and page destination",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function pageRequest(input, config) {\n  if (config.enabled !== true)\n    throw Error(\"Configure and enable this webhook before creating pages.\");\n  const numeric = /^\\d{1,24}$/;\n  if (\n    typeof config.cloudId !== \"string\" ||\n    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(config.cloudId) ||\n    !numeric.test(config.parentId) ||\n    !numeric.test(config.templateId) ||\n    !/^~?[A-Za-z0-9_-]{1,128}$/.test(config.spaceKey)\n  ) {\n    throw Error(\"Set the Confluence cloud ID, template ID, target space key, and parent page ID.\");\n  }\n  const { body, query, headers } = input;\n  if (\n    body === null ||\n    typeof body !== \"object\" ||\n    Array.isArray(body) ||\n    JSON.stringify(body).length > 100000\n  ) {\n    throw Error(\"Send a JSON object no larger than 100,000 characters.\");\n  }\n  const tokens = Object.entries(headers ?? {})\n    .filter(([key]) => key.toLowerCase() === \"idempotency-key\")\n    .map(([, value]) => value);\n  if (\n    tokens.length > 1 ||\n    (tokens.length &&\n      (typeof tokens[0] !== \"string\" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(tokens[0])))\n  ) {\n    throw Error(\"Idempotency-Key must be one valid token of at most 96 characters.\");\n  }\n  const token = tokens[0] ?? \"\";\n  const key = token\n    ? \"confluence-template:\" + config.cloudId + \":\" + config.parentId + \":\" + token\n    : \"\";\n  const origin = \"https://api.atlassian.com/ex/confluence/\" + config.cloudId;\n  return {\n    values: { body, query: query ?? {} },\n    key,\n    templateId: config.templateId,\n    spaceKey: config.spaceKey,\n    parentId: config.parentId,\n    templateUrl: origin + \"/wiki/rest/api/template/\" + config.templateId + \"?expand=body.storage\",\n    spaceUrl:\n      origin + \"/wiki/api/v2/spaces?keys=\" + encodeURIComponent(config.spaceKey) + \"&limit=2\",\n    parentUrl: origin + \"/wiki/api/v2/pages/\" + config.parentId,\n    createUrl: origin + \"/wiki/api/v2/pages\",\n  };\n}\n\nconst config = { cloudId: \"\", templateId: \"\", spaceKey: \"\", parentId: \"\", enabled: false };\nreturn [{ json: { request: pageRequest($input.first().json, config) } }];\n"
+      },
+      "position": [
+        230,
+        0
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-template",
+      "name": "Read the configured space template",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $(\"Set the template and page destination\").first().json.request.templateUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        460,
+        0
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-space",
+      "name": "Resolve the destination space key",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $(\"Set the template and page destination\").first().json.request.spaceUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        690,
+        0
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-parent",
+      "name": "Read the configured parent page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $(\"Set the template and page destination\").first().json.request.parentUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        920,
+        0
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-render",
+      "name": "Render and validate the new Storage page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function lookupSpace(result, key) {\n  const rows = result?.results;\n  if (\n    !Array.isArray(rows) ||\n    rows.length !== 1 ||\n    rows[0]?.key !== key ||\n    !/^\\d{1,24}$/.test(rows[0]?.id ?? \"\") ||\n    result?._links?.next\n  )\n    throw Error(\"Confluence did not return exactly the configured space key.\");\n  return String(rows[0].id);\n}\n\nfunction replacePageFields(source, values, xml) {\n  return source.replace(/\\$((?:body|query)(?:\\.[A-Za-z0-9_-]+)+)\\$/g, (placeholder, key) => {\n    let value = values;\n    for (const part of key.split(\".\")) {\n      if (\n        [\"prototype\", \"constructor\", \"__proto__\"].includes(part) ||\n        !value ||\n        typeof value !== \"object\" ||\n        !Object.hasOwn(value, part)\n      )\n        return placeholder;\n      value = value[part];\n    }\n    if (![\"string\", \"number\", \"boolean\"].includes(typeof value)) return placeholder;\n    const string = String(value);\n    if (/[\\0-\\x08\\x0b\\x0c\\x0e-\\x1f\\ufffe\\uffff]/.test(string))\n      throw Error(\"A placeholder contains invalid XML characters.\");\n    return xml\n      ? string.replace(\n          /[&<>\"']/g,\n          (char) =>\n            ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&apos;\" })[char],\n        )\n      : string;\n  });\n}\n\nfunction renderStorage(source, values) {\n  if (\n    typeof source !== \"string\" ||\n    !source.trim() ||\n    source.length > 200000 ||\n    /<!DOCTYPE|<!ENTITY/i.test(source)\n  ) {\n    throw Error(\"The Confluence template must have a bounded Storage body without DTDs.\");\n  }\n  // Keep the authored fragment byte-for-byte except for text-node substitutions.\n  const markup =\n    /<!--[\\s\\S]*?-->|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|<\\?[\\s\\S]*?\\?>|<\\/?[A-Za-z_][\\w:.-]*(?=\\s|\\/?>)(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>/g;\n  const text = (part) => {\n    if (part.includes(\"<\")) throw Error(\"Confluence returned invalid Storage markup.\");\n    return replacePageFields(part, values, true);\n  };\n  let cursor = 0,\n    rendered = \"\";\n  for (const match of source.matchAll(markup)) {\n    if (/\\$(?:body|query)\\.[A-Za-z0-9_.-]+\\$/.test(match[0])) {\n      throw Error(\"Use placeholders only in Storage text nodes.\");\n    }\n    rendered += text(source.slice(cursor, match.index)) + match[0];\n    cursor = match.index + match[0].length;\n  }\n  rendered += text(source.slice(cursor));\n  if (rendered.length > 300000) throw Error(\"The rendered Confluence Storage body is too large.\");\n  return rendered;\n}\n\nfunction renderPage(template, parent, spaceId, request, now) {\n  const { templateId, spaceKey, parentId, values } = request;\n  if (\n    String(template?.templateId ?? \"\") !== templateId ||\n    typeof template.name !== \"string\" ||\n    (template.space?.key && template.space.key !== spaceKey)\n  )\n    throw Error(\"Confluence did not return the expected space template.\");\n  if (\n    String(parent?.id ?? \"\") !== parentId ||\n    String(parent.spaceId ?? \"\") !== spaceId ||\n    parent.status !== \"current\"\n  ) {\n    throw Error(\"The configured parent page is unavailable or belongs to a different space.\");\n  }\n  const label = replacePageFields(template.name, values, false);\n  if (!label.trim() || /[\\r\\n]/.test(label)) throw Error(\"The rendered page title is invalid.\");\n  const prefix = new Date(now).toISOString().slice(0, 16).replace(\"T\", \"-\").replace(\":\", \"-\");\n  const title = prefix + \"-\" + label;\n  if (title.length > 255) throw Error(\"The rendered page title exceeds 255 characters.\");\n  return {\n    spaceId,\n    parentId,\n    title,\n    status: \"current\",\n    body: {\n      representation: \"storage\",\n      value: renderStorage(template.body?.storage?.value, values),\n    },\n  };\n}\n\nconst request = $(\"Set the template and page destination\").first().json.request;\nconst template = $(\"Read the configured space template\").first().json,\n  space = $(\"Resolve the destination space key\").first().json,\n  parent = $input.first().json;\nconst page = renderPage(\n  template,\n  parent,\n  lookupSpace(space, request.spaceKey),\n  request,\n  Date.now(),\n);\nreturn [{ json: { page, key: request.key } }];\n"
+      },
+      "position": [
+        1150,
+        0
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-keyed",
+      "name": "Is there an idempotency key?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ Boolean($json.key) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1380,
+        0
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-check",
+      "name": "Look up the request key",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CONFLUENCE_REQUESTS_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $(\"Render and validate the new Storage page\").first().json.key }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "position": [
+        1610,
+        0
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "create-confluence-page-from-template-new",
+      "name": "Check whether this request is new",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "if ($input.all().some((item) => item.json.request_key))\n  throw Error(\"This request key is already pending or completed.\");\nreturn [{ json: $(\"Render and validate the new Storage page\").first().json }];\n"
+      },
+      "position": [
+        0,
+        235
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-reserve",
+      "name": "Reserve the request key",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CONFLUENCE_REQUESTS_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_key": "={{ $(\"Render and validate the new Storage page\").first().json.key }}",
+            "status": "pending",
+            "page_id": ""
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        230,
+        235
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-create",
+      "name": "Create the Confluence page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $(\"Set the template and page destination\").first().json.request.createUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $(\"Render and validate the new Storage page\").first().json.page }}",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        460,
+        235
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-finish",
+      "name": "Verify the created page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function pageReceipt(page, expected) {\n  if (\n    typeof page?.id !== \"string\" ||\n    !/^\\d{1,24}$/.test(page.id) ||\n    page.title !== expected.title ||\n    String(page.parentId ?? \"\") !== expected.parentId ||\n    String(page.spaceId ?? \"\") !== expected.spaceId ||\n    page.status !== \"current\"\n  ) {\n    throw Error(\n      \"The Confluence response did not confirm the expected page. Inspect the target before retrying.\",\n    );\n  }\n  return {\n    pageId: page.id,\n    title: page.title,\n    spaceId: expected.spaceId,\n    parentId: expected.parentId,\n  };\n}\n\nconst data = $(\"Render and validate the new Storage page\").first().json;\nreturn [{ json: { receipt: pageReceipt($input.first().json, data.page), key: data.key } }];\n"
+      },
+      "position": [
+        690,
+        235
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-keyDone",
+      "name": "Does this page have a recorded request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ Boolean($json.key) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        920,
+        235
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-commit",
+      "name": "Record the confirmed page ID",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CONFLUENCE_REQUESTS_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $(\"Render and validate the new Storage page\").first().json.key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "created",
+            "page_id": "={{ $(\"Verify the created page\").first().json.receipt.pageId }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        1150,
+        235
+      ]
+    },
+    {
+      "id": "create-confluence-page-from-template-out",
+      "name": "Return the confirmed page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { receipt: $(\"Verify the created page\").first().json.receipt } }];\n"
+      },
+      "position": [
+        1380,
+        235
+      ]
+    }
+  ],
+  "connections": {
+    "Receive Confluence page values": {
+      "main": [
+        [
+          {
+            "node": "Set the template and page destination",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the template and page destination": {
+      "main": [
+        [
+          {
+            "node": "Read the configured space template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the configured space template": {
+      "main": [
+        [
+          {
+            "node": "Resolve the destination space key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve the destination space key": {
+      "main": [
+        [
+          {
+            "node": "Read the configured parent page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the configured parent page": {
+      "main": [
+        [
+          {
+            "node": "Render and validate the new Storage page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render and validate the new Storage page": {
+      "main": [
+        [
+          {
+            "node": "Is there an idempotency key?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is there an idempotency key?": {
+      "main": [
+        [
+          {
+            "node": "Look up the request key",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create the Confluence page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up the request key": {
+      "main": [
+        [
+          {
+            "node": "Check whether this request is new",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check whether this request is new": {
+      "main": [
+        [
+          {
+            "node": "Reserve the request key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve the request key": {
+      "main": [
+        [
+          {
+            "node": "Create the Confluence page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create the Confluence page": {
+      "main": [
+        [
+          {
+            "node": "Verify the created page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the created page": {
+      "main": [
+        [
+          {
+            "node": "Does this page have a recorded request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Does this page have a recorded request?": {
+      "main": [
+        [
+          {
+            "node": "Record the confirmed page ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the confirmed page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record the confirmed page ID": {
+      "main": [
+        [
+          {
+            "node": "Return the confirmed page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "timezone": "UTC",
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

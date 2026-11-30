@@ -1372,6 +1372,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Render HTML and PDF Pages as PNGs](workflows/render-html-and-pdf-pages-as-png/) - Turn HTML and a PDF URL into PNG images, with one file per page from each document.
 - [Convert New Drive PDFs to HTML](workflows/convert-drive-pdfs-to-html/) - Convert new PDFs in a Google Drive folder with PDF.co and save the HTML under the original filename.
 - [Convert Webhook XML to JSON](workflows/convert-webhook-xml-to-json/) - Send raw XML or upload an XML file to one POST webhook and receive a JSON response.
+- [Create a Confluence Page from a Template](workflows/create-confluence-page-from-template/) - Fill a Confluence space template with webhook values and create a page beneath a configured parent.
 
 ## Events
 
