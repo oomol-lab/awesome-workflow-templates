@@ -1418,6 +1418,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Sync Google Sheets Contacts to PostgreSQL](workflows/sync-google-sheets-contacts-to-postgres/) - Sync contact names, towns and ages from Google Sheets into an existing PostgreSQL table every hour.
 - [Log Simulated Humidity to PostgreSQL](workflows/log-simulated-humidity-to-postgres/) - Generate a simulated humidity reading every minute and insert it into your PostgreSQL table.
 - [Export a MySQL Table to XLSX](workflows/export-mysql-table-to-xlsx/) - Read a MySQL table and create an XLSX workbook with the table’s real column names and data.
+- [Export a SQL Server Table to CSV](workflows/export-sql-server-table-to-csv/) - Read all rows from one SQL Server table and return a CSV file named after the schema and table.
 
 ## Data Operations
 
