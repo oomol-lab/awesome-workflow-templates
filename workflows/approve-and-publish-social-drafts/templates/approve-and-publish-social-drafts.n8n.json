@@ -1,0 +1,1402 @@
+{
+  "name": "Approve and Publish Social Drafts",
+  "nodes": [
+    {
+      "id": "approve-and-publish-social-drafts-start",
+      "name": "Receive one Drive draft ID",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "draft_id",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-settings",
+      "name": "Set reviewer and destinations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function oneDraft(id, folder, reviewer) {\n  const key = /^[A-Za-z0-9_-]{8,128}$/;\n  if (!key.test(id) || !key.test(folder) || !/^[^\\s,@<>]+@[^\\s,@<>]+\\.[^\\s,@<>]+$/.test(reviewer)) {\n    throw Error(\"Set the draft folder and reviewer, and provide one Drive JSON file ID.\");\n  }\n  return id;\n}\n\nconst config = {\n  folder: \"\",\n  reviewer: \"\",\n  xtwitter: \"\",\n  instagram: \"\",\n  facebook: \"\",\n  linkedin: \"\",\n  cloud: \"\",\n};\nconst input = $input.all();\nif (input.length !== 1) throw Error(\"Call with exactly one Drive draft ID.\");\nreturn [{ json: { id: oneDraft(input[0].json.draft_id, config.folder, config.reviewer), config } }];\n"
+      },
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-metadata",
+      "name": "Read the Drive file metadata",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://www.googleapis.com/drive/v3/files/\"+$json.id+\"?fields=id,mimeType,parents,trashed,size\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-guard",
+      "name": "Verify the draft folder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function approvedFile(meta, id, folder) {\n  if (\n    meta?.id !== id ||\n    meta.mimeType !== \"application/json\" ||\n    meta.trashed === true ||\n    !Array.isArray(meta.parents) ||\n    !meta.parents.includes(folder) ||\n    Number(meta.sizeBytes ?? meta.size) > 256 * 1024\n  ) {\n    throw Error(\"The requested JSON must be in the configured Drive draft folder.\");\n  }\n}\n\nconst { id, config } = $(\"Set reviewer and destinations\").first().json;\napprovedFile($input.first().json, id, config.folder);\nreturn [{ json: { id } }];\n"
+      },
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-drive",
+      "name": "Download the selected Drive JSON",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://www.googleapis.com/drive/v3/files/\"+$json.id+\"?alt=media\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "image"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-plan",
+      "name": "Prepare the exact text and image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function socialPlan(draft, id, config) {\n  const { route, social_content: content, social_image: image } = draft ?? {};\n  const schema = content?.schema;\n  const destination = Object.hasOwn(config, route) ? config[route] : \"\";\n  if (\n    ![\"xtwitter\", \"instagram\", \"facebook\", \"linkedin\"].includes(route) ||\n    typeof destination !== \"string\" ||\n    !(route === \"xtwitter\" ? /^@[A-Za-z0-9_]{1,15}$/ : /^\\d{1,24}$/).test(destination)\n  ) {\n    throw Error(\"The draft’s publishing platform or destination is unavailable.\");\n  }\n  const exact = (value) => {\n    if (typeof value !== \"string\" || !value.trim() || value.length > 6000)\n      throw Error(\"The draft text is incomplete.\");\n    return value;\n  };\n  let text = exact(route === \"instagram\" ? schema?.caption : schema?.post);\n  if (route === \"facebook\") text += \"\\n\\n\" + exact(schema.call_to_action);\n  if (route === \"linkedin\") {\n    const tags = content?.common_schema?.hashtags;\n    if (!Array.isArray(tags) || tags.some((tag) => typeof tag !== \"string\" || tag.length > 120)) {\n      throw Error(\"The LinkedIn draft hashtags are invalid.\");\n    }\n    text += \"\\n\" + exact(schema.call_to_action) + \"\\n\" + tags.join(\" \");\n  }\n  const url = route === \"xtwitter\" ? \"\" : (image?.image?.url ?? image?.medium?.url);\n  if (\n    route !== \"xtwitter\" &&\n    (typeof url !== \"string\" ||\n      !/^https:\\/\\/i\\.ibb\\.co\\/[A-Za-z0-9_][\\w.%+-]*(?:\\/[A-Za-z0-9_][\\w.%+-]*)*$/.test(url))\n  ) {\n    throw Error(\"The draft needs its original public ImgBB image URL.\");\n  }\n  return { id, route, destination, text, url };\n}\n\nconst { id, config } = $(\"Set reviewer and destinations\").first().json;\nconst bytes = await helpers.getBinaryDataBuffer(0, \"image\");\nif (bytes.length > 262144) throw Error(\"Drive draft JSON is too large.\");\nconst plan = socialPlan(JSON.parse(bytes.toString(\"utf8\")), id, config);\nreturn [{ json: { plan } }];\n"
+      },
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-usesMedia",
+      "name": "Does this route include an image?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.plan.url!==\"\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-original",
+      "name": "Read the ImgBB image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.plan.url }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "image"
+            }
+          }
+        }
+      },
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-format",
+      "name": "Identify the original image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function mediaType(bytes) {\n  if (bytes.length < 12 || bytes.length > 4 * 1024 * 1024)\n    throw Error(\"The image exceeds the supported size or is empty.\");\n  if ([137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte)) return \"image/png\";\n  if (\n    bytes[0] === 255 &&\n    bytes[1] === 216 &&\n    bytes[2] === 255 &&\n    bytes.at(-2) === 255 &&\n    bytes.at(-1) === 217\n  )\n    return \"image/jpeg\";\n  throw Error(\"The approved image must be a PNG or JPEG.\");\n}\n\nfunction instagramJpeg(url, cloud) {\n  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cloud))\n    throw Error(\"Configure Cloudinary for Instagram PNG-to-JPEG delivery.\");\n  return \"https://res.cloudinary.com/\" + cloud + \"/image/fetch/f_jpg/\" + url;\n}\n\nconst input = $input.first(),\n  plan = $(\"Prepare the exact text and image\").first().json.plan;\nconst bytes = await helpers.getBinaryDataBuffer(0, \"image\");\nconst convert = plan.route === \"instagram\" && mediaType(bytes) === \"image/png\";\nconst url = convert\n  ? instagramJpeg(plan.url, $(\"Set reviewer and destinations\").first().json.config.cloud)\n  : plan.url;\nreturn [{ json: { plan, convert, url }, binary: input.binary }];\n"
+      },
+      "position": [
+        1920,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-needsJpeg",
+      "name": "Does Instagram need a JPEG?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.convert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        2160,
+        0
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-jpeg",
+      "name": "Read the Cloudinary JPEG",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "image"
+            }
+          }
+        }
+      },
+      "position": [
+        0,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-freeze",
+      "name": "Freeze the exact publishing image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function mediaType(bytes) {\n  if (bytes.length < 12 || bytes.length > 4 * 1024 * 1024)\n    throw Error(\"The image exceeds the supported size or is empty.\");\n  if ([137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte)) return \"image/png\";\n  if (\n    bytes[0] === 255 &&\n    bytes[1] === 216 &&\n    bytes[2] === 255 &&\n    bytes.at(-2) === 255 &&\n    bytes.at(-1) === 217\n  )\n    return \"image/jpeg\";\n  throw Error(\"The approved image must be a PNG or JPEG.\");\n}\nconst sha = (bytes) => require(\"crypto\").createHash(\"sha256\").update(bytes).digest(\"hex\");\n\nconst input = $input.first(),\n  source = $(\"Identify the original image\").first().json;\nconst bytes = await helpers.getBinaryDataBuffer(0, \"image\");\nconst mime = mediaType(bytes),\n  plan = source.plan;\nif (plan.route === \"instagram\" && mime !== \"image/jpeg\")\n  throw Error(\"Instagram needs a valid JPEG.\");\nconst fileName = \"approved-photo.\" + (mime === \"image/jpeg\" ? \"jpg\" : \"png\");\nreturn [\n  {\n    json: { plan: { ...plan, url: source.url, mime, digest: sha(bytes) } },\n    binary: { image: { ...input.binary.image, fileName, mimeType: mime } },\n  },\n];\n"
+      },
+      "position": [
+        240,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-summary",
+      "name": "Prepare this draft for review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function reviewCopy(plan, code) {\n  const html = (value) =>\n    String(value).replace(\n      /[&<>\"']/g,\n      (ch) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" })[ch],\n    );\n  return (\n    \"<p>Draft \" +\n    html(plan.id) +\n    \" for \" +\n    html(plan.route) +\n    \" (\" +\n    html(plan.destination) +\n    \")</p><pre>\" +\n    html(plan.text) +\n    \"</pre>\" +\n    (plan.url\n      ? '<p><img src=\"' +\n        html(plan.url) +\n        '\" width=\"320\" alt=\"Image proposed for publication\"></p><p><a href=\"' +\n        html(plan.url) +\n        '\">Open the exact image scheduled for publication</a></p>'\n      : \"\") +\n    \"<p>Review code: <strong>\" +\n    html(code) +\n    \"</strong></p>\"\n  );\n}\n\nfunction gmailWaitMessage(html) {\n  // Gmail Send and Wait unwraps one layer of entities and treats backslash-n as a newline.\n  return html.replaceAll(\"&\", \"&amp;\").replaceAll(\"\\\\\", \"&#92;\");\n}\n\nconst input = $input.first(),\n  plan = input.json.plan;\nconst reviewCode = require(\"crypto\").randomBytes(8).toString(\"hex\");\nreturn [\n  {\n    json: {\n      plan,\n      reviewCode,\n      issued: Date.now(),\n      message: gmailWaitMessage(reviewCopy(plan, reviewCode)),\n      reviewer: $(\"Set reviewer and destinations\").first().json.config.reviewer,\n    },\n    ...(input.binary ? { binary: input.binary } : {}),\n  },\n];\n"
+      },
+      "position": [
+        480,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-approval",
+      "name": "Approve or reject this draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "parameters": {
+        "resource": "message",
+        "operation": "sendAndWait",
+        "responseType": "customForm",
+        "defineForm": "fields",
+        "sendTo": "={{ $json.reviewer }}",
+        "subject": "={{ \"[Approval requested] \"+$json.plan.route+\" draft \"+$json.plan.id }}",
+        "message": "={{ $json.message }}",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Decision",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Approve"
+                  },
+                  {
+                    "option": "Reject"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Review code",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {
+          "appendAttribution": false,
+          "messageButtonLabel": "Open review form",
+          "responseFormTitle": "Approve or reject this draft",
+          "responseFormButtonLabel": "Submit decision",
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 45,
+              "resumeUnit": "minutes"
+            }
+          }
+        }
+      },
+      "position": [
+        720,
+        230
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "approve-and-publish-social-drafts-check",
+      "name": "Check the review code and deadline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function approvedDecision(decision, matches, issued, resolved) {\n  return (\n    decision === \"approve\" &&\n    matches &&\n    Number.isFinite(resolved) &&\n    resolved >= issued &&\n    resolved <= issued + 2700000\n  );\n}\n\nconst original = $(\"Prepare this draft for review\").first().json,\n  files = $(\"Prepare this draft for review\").first().binary,\n  answer = $input.first().json.data;\nconst decision = answer?.Decision === \"Approve\" ? \"approve\" : \"reject\";\nconst matches =\n  typeof answer?.[\"Review code\"] === \"string\" &&\n  answer[\"Review code\"].trim() === original.reviewCode;\nreturn [\n  {\n    json: {\n      plan: original.plan,\n      authorized: approvedDecision(decision, matches, original.issued, Date.now()),\n    },\n    ...(files ? { binary: files } : {}),\n  },\n];\n"
+      },
+      "position": [
+        960,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-allowed",
+      "name": "Is the draft authorized?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1200,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-declined",
+      "name": "Return the unpublished result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const plan = $(\"Check the review code and deadline\").first().json.plan;\nreturn [{ json: { receipt: { draftId: plan.id, route: plan.route, status: \"not_published\" } } }];\n"
+      },
+      "position": [
+        1440,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-xGate",
+      "name": "Is the destination X?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.plan.route }}",
+              "rightValue": "xtwitter",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1680,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-x",
+      "name": "Publish the approved text to X",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.x.com/2/tweets",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "twitterOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {text:$json.plan.text} }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1920,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-xResult",
+      "name": "Confirm the X receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function publishReceipt(plan, postId, mediaId) {\n  if (\n    typeof postId !== \"string\" ||\n    !/^(?:\\d+(?:_\\d+)?|urn:li:(?:share|ugcPost):\\d+)$/.test(postId)\n  ) {\n    throw Error(\n      \"Provider did not confirm a post ID. Check the destination before requesting another approval.\",\n    );\n  }\n  return {\n    draftId: plan.id,\n    route: plan.route,\n    status: \"published\",\n    postId,\n    ...(mediaId ? { mediaId } : {}),\n  };\n}\nconst plan = $(\"Check the review code and deadline\").first().json.plan;\nreturn [{ json: { receipt: publishReceipt(plan, $input.first().json.data?.id) } }];\n"
+      },
+      "position": [
+        2160,
+        230
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-liGate",
+      "name": "Is the destination LinkedIn?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.plan.route }}",
+              "rightValue": "linkedin",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-liInit",
+      "name": "Initialize the approved organization image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.linkedin.com/rest/images?action=initializeUpload",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {initializeUploadRequest:{owner:'urn:li:organization:'+$json.plan.destination}} }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Linkedin-Version",
+              "value": "202608"
+            },
+            {
+              "name": "X-Restli-Protocol-Version",
+              "value": "2.0.0"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        240,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-liReady",
+      "name": "Verify the LinkedIn upload destination",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function linkedInImage(body) {\n  const { uploadUrl, image } = body?.value ?? {};\n  if (\n    typeof uploadUrl !== \"string\" ||\n    !/^https:\\/\\/www\\.linkedin\\.com\\/dms-uploads\\/[A-Za-z0-9/_-]+\\?[^\\s#]*$/.test(uploadUrl) ||\n    typeof image !== \"string\" ||\n    !/^urn:li:image:[\\w-]+$/.test(image)\n  ) {\n    throw Error(\"LinkedIn did not return a valid image upload destination.\");\n  }\n  return { uploadUrl, image };\n}\nconst plan = $(\"Check the review code and deadline\").first().json.plan;\n\nconst image = linkedInImage($input.first().json);\nreturn [\n  {\n    json: { ...image, mime: plan.mime },\n    binary: $(\"Prepare this draft for review\").first().binary,\n  },\n];\n"
+      },
+      "position": [
+        480,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-liPut",
+      "name": "Upload the approved organization image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $json.uploadUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "image",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "={{ $json.mime }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        720,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-liBody",
+      "name": "Prepare the approved LinkedIn post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function linkedInPost(plan, image) {\n  const commentary = plan.text.replace(/[\\\\()\\[\\]{}<>@|~_]/g, (char) => \"\\\\\" + char);\n  return {\n    author: \"urn:li:organization:\" + plan.destination,\n    commentary,\n    lifecycleState: \"PUBLISHED\",\n    distribution: {\n      feedDistribution: \"MAIN_FEED\",\n      targetEntities: [],\n      thirdPartyDistributionChannels: [],\n    },\n    visibility: \"PUBLIC\",\n    content: { media: { id: image } },\n    isReshareDisabledByAuthor: false,\n  };\n}\nconst plan = $(\"Check the review code and deadline\").first().json.plan;\n\nconst status = $input.first().json.statusCode;\nif (![200, 201, 204].includes(status)) throw Error(\"LinkedIn did not confirm the image transfer.\");\nreturn [\n  {\n    json: {\n      post: linkedInPost(plan, $(\"Verify the LinkedIn upload destination\").first().json.image),\n    },\n  },\n];\n"
+      },
+      "position": [
+        960,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-liPost",
+      "name": "Publish the approved LinkedIn post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.linkedin.com/rest/posts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.post }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Linkedin-Version",
+              "value": "202608"
+            },
+            {
+              "name": "X-Restli-Protocol-Version",
+              "value": "2.0.0"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-liResult",
+      "name": "Confirm the LinkedIn receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function publishReceipt(plan, postId, mediaId) {\n  if (\n    typeof postId !== \"string\" ||\n    !/^(?:\\d+(?:_\\d+)?|urn:li:(?:share|ugcPost):\\d+)$/.test(postId)\n  ) {\n    throw Error(\n      \"Provider did not confirm a post ID. Check the destination before requesting another approval.\",\n    );\n  }\n  return {\n    draftId: plan.id,\n    route: plan.route,\n    status: \"published\",\n    postId,\n    ...(mediaId ? { mediaId } : {}),\n  };\n}\nconst plan = $(\"Check the review code and deadline\").first().json.plan;\n\nconst response = $input.first().json;\nif (response.statusCode !== 201) throw Error(\"LinkedIn did not confirm creation.\");\nreturn [\n  {\n    json: {\n      receipt: publishReceipt(\n        plan,\n        response.headers?.[\"x-restli-id\"],\n        $(\"Verify the LinkedIn upload destination\").first().json.image,\n      ),\n    },\n  },\n];\n"
+      },
+      "position": [
+        1440,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-verify",
+      "name": "Download the approved Instagram JPEG again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.plan.url }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "image"
+            }
+          }
+        }
+      },
+      "position": [
+        1680,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-meta",
+      "name": "Verify the approved Instagram image digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const sha = (bytes) => require(\"crypto\").createHash(\"sha256\").update(bytes).digest(\"hex\");\nconst plan = $(\"Check the review code and deadline\").first().json.plan;\n\nif (sha(await helpers.getBinaryDataBuffer(0, \"image\")) !== plan.digest)\n  throw Error(\"The approved image changed.\");\nreturn [{ json: { plan } }];\n"
+      },
+      "position": [
+        1920,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-igGate",
+      "name": "Is the destination Instagram?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.plan.route }}",
+              "rightValue": "instagram",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        2160,
+        460
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-igCreate",
+      "name": "Create the approved Instagram container",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://graph.facebook.com/v27.0/\"+$json.plan.destination+\"/media\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {image_url:$json.plan.url,caption:$json.plan.text} }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        0,
+        690
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-igReady",
+      "name": "Verify Instagram media ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function graphId(body, property) {\n  const id = body?.[property];\n  if (typeof id !== \"string\" || !/^\\d+(?:_\\d+)?$/.test(id))\n    throw Error(\"Meta did not return a confirmed resource ID.\");\n  return id;\n}\nreturn [{ json: { container: graphId($input.first().json, \"id\") } }];\n"
+      },
+      "position": [
+        240,
+        690
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-igStatus",
+      "name": "Check Instagram image readiness",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://graph.facebook.com/v27.0/\"+$json.container+\"?fields=status_code\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        480,
+        690
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-converted",
+      "name": "Require ready Instagram media",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const plan = $(\"Check the review code and deadline\").first().json.plan;\n\nif ($input.first().json.status_code !== \"FINISHED\")\n  throw Error(\"Instagram accepted the container but the image is not ready.\");\nreturn [\n  {\n    json: {\n      target: plan.destination,\n      container: $(\"Verify Instagram media ID\").first().json.container,\n    },\n  },\n];\n"
+      },
+      "position": [
+        720,
+        690
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-igPublish",
+      "name": "Publish the approved Instagram image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://graph.facebook.com/v27.0/\"+$json.target+\"/media_publish\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {creation_id:$json.container} }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        960,
+        690
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-igResult",
+      "name": "Confirm the Instagram receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function publishReceipt(plan, postId, mediaId) {\n  if (\n    typeof postId !== \"string\" ||\n    !/^(?:\\d+(?:_\\d+)?|urn:li:(?:share|ugcPost):\\d+)$/.test(postId)\n  ) {\n    throw Error(\n      \"Provider did not confirm a post ID. Check the destination before requesting another approval.\",\n    );\n  }\n  return {\n    draftId: plan.id,\n    route: plan.route,\n    status: \"published\",\n    postId,\n    ...(mediaId ? { mediaId } : {}),\n  };\n}\n\nfunction graphId(body, property) {\n  const id = body?.[property];\n  if (typeof id !== \"string\" || !/^\\d+(?:_\\d+)?$/.test(id))\n    throw Error(\"Meta did not return a confirmed resource ID.\");\n  return id;\n}\nconst plan = $(\"Check the review code and deadline\").first().json.plan;\nreturn [\n  {\n    json: {\n      receipt: publishReceipt(\n        plan,\n        graphId($input.first().json, \"id\"),\n        $(\"Verify Instagram media ID\").first().json.container,\n      ),\n    },\n  },\n];\n"
+      },
+      "position": [
+        1200,
+        690
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-fbPrepare",
+      "name": "Prepare the approved Facebook photo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const plan = $(\"Check the review code and deadline\").first().json.plan;\nreturn [{ json: { plan }, binary: $(\"Prepare this draft for review\").first().binary }];\n"
+      },
+      "position": [
+        1440,
+        690
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-fb",
+      "name": "Publish the approved Facebook photo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://graph.facebook.com/v27.0/\"+$json.plan.destination+\"/photos\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "source",
+              "inputDataFieldName": "image"
+            },
+            {
+              "name": "message",
+              "value": "={{ $json.plan.text }}"
+            },
+            {
+              "name": "published",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1680,
+        690
+      ]
+    },
+    {
+      "id": "approve-and-publish-social-drafts-fbResult",
+      "name": "Confirm the Facebook receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function facebookReceipt(plan, body, mediaId) {\n  if (typeof body.post_id === \"string\") return publishReceipt(plan, body.post_id, mediaId);\n  return { draftId: plan.id, route: plan.route, status: \"published\", mediaId };\n}\n\nfunction publishReceipt(plan, postId, mediaId) {\n  if (\n    typeof postId !== \"string\" ||\n    !/^(?:\\d+(?:_\\d+)?|urn:li:(?:share|ugcPost):\\d+)$/.test(postId)\n  ) {\n    throw Error(\n      \"Provider did not confirm a post ID. Check the destination before requesting another approval.\",\n    );\n  }\n  return {\n    draftId: plan.id,\n    route: plan.route,\n    status: \"published\",\n    postId,\n    ...(mediaId ? { mediaId } : {}),\n  };\n}\n\nfunction graphId(body, property) {\n  const id = body?.[property];\n  if (typeof id !== \"string\" || !/^\\d+(?:_\\d+)?$/.test(id))\n    throw Error(\"Meta did not return a confirmed resource ID.\");\n  return id;\n}\nconst plan = $(\"Check the review code and deadline\").first().json.plan;\n\nconst body = $input.first().json;\nreturn [{ json: { receipt: facebookReceipt(plan, body, graphId(body, \"id\")) } }];\n"
+      },
+      "position": [
+        1920,
+        690
+      ]
+    }
+  ],
+  "connections": {
+    "Receive one Drive draft ID": {
+      "main": [
+        [
+          {
+            "node": "Set reviewer and destinations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set reviewer and destinations": {
+      "main": [
+        [
+          {
+            "node": "Read the Drive file metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the Drive file metadata": {
+      "main": [
+        [
+          {
+            "node": "Verify the draft folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the draft folder": {
+      "main": [
+        [
+          {
+            "node": "Download the selected Drive JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download the selected Drive JSON": {
+      "main": [
+        [
+          {
+            "node": "Prepare the exact text and image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the exact text and image": {
+      "main": [
+        [
+          {
+            "node": "Does this route include an image?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Does this route include an image?": {
+      "main": [
+        [
+          {
+            "node": "Read the ImgBB image",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare this draft for review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the ImgBB image": {
+      "main": [
+        [
+          {
+            "node": "Identify the original image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Identify the original image": {
+      "main": [
+        [
+          {
+            "node": "Does Instagram need a JPEG?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Does Instagram need a JPEG?": {
+      "main": [
+        [
+          {
+            "node": "Read the Cloudinary JPEG",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Freeze the exact publishing image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the Cloudinary JPEG": {
+      "main": [
+        [
+          {
+            "node": "Freeze the exact publishing image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Freeze the exact publishing image": {
+      "main": [
+        [
+          {
+            "node": "Prepare this draft for review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare this draft for review": {
+      "main": [
+        [
+          {
+            "node": "Approve or reject this draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve or reject this draft": {
+      "main": [
+        [
+          {
+            "node": "Check the review code and deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the review code and deadline": {
+      "main": [
+        [
+          {
+            "node": "Is the draft authorized?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the draft authorized?": {
+      "main": [
+        [
+          {
+            "node": "Is the destination X?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the unpublished result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the destination X?": {
+      "main": [
+        [
+          {
+            "node": "Publish the approved text to X",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is the destination LinkedIn?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish the approved text to X": {
+      "main": [
+        [
+          {
+            "node": "Confirm the X receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the destination LinkedIn?": {
+      "main": [
+        [
+          {
+            "node": "Initialize the approved organization image",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is the destination Instagram?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Initialize the approved organization image": {
+      "main": [
+        [
+          {
+            "node": "Verify the LinkedIn upload destination",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the LinkedIn upload destination": {
+      "main": [
+        [
+          {
+            "node": "Upload the approved organization image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload the approved organization image": {
+      "main": [
+        [
+          {
+            "node": "Prepare the approved LinkedIn post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the approved LinkedIn post": {
+      "main": [
+        [
+          {
+            "node": "Publish the approved LinkedIn post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish the approved LinkedIn post": {
+      "main": [
+        [
+          {
+            "node": "Confirm the LinkedIn receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the destination Instagram?": {
+      "main": [
+        [
+          {
+            "node": "Download the approved Instagram JPEG again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare the approved Facebook photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download the approved Instagram JPEG again": {
+      "main": [
+        [
+          {
+            "node": "Verify the approved Instagram image digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the approved Instagram image digest": {
+      "main": [
+        [
+          {
+            "node": "Create the approved Instagram container",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create the approved Instagram container": {
+      "main": [
+        [
+          {
+            "node": "Verify Instagram media ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Instagram media ID": {
+      "main": [
+        [
+          {
+            "node": "Check Instagram image readiness",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Instagram image readiness": {
+      "main": [
+        [
+          {
+            "node": "Require ready Instagram media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Require ready Instagram media": {
+      "main": [
+        [
+          {
+            "node": "Publish the approved Instagram image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish the approved Instagram image": {
+      "main": [
+        [
+          {
+            "node": "Confirm the Instagram receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the approved Facebook photo": {
+      "main": [
+        [
+          {
+            "node": "Publish the approved Facebook photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish the approved Facebook photo": {
+      "main": [
+        [
+          {
+            "node": "Confirm the Facebook receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
