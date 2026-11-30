@@ -822,6 +822,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Combine Two RSS Feeds](workflows/combine-two-rss-feeds/) - Read two RSS or Atom feeds in order and return their items in one array.
 - [Read an RSS or Atom Feed](workflows/read-one-rss-feed/) - Run the workflow manually to read one feed and return its entries in feed order.
 - [Publish a Ghost Post from HTML](workflows/publish-ghost-post-from-html/) - Create a Ghost draft from your HTML, publish that same post and read back its rendered body.
+- [Read Two RSS or Atom Feeds in Order](workflows/read-rss-feeds-sequentially/) - Run manually to read two feeds in order and inspect each feed’s entries in the workflow execution.
 
 ## Commerce
 
