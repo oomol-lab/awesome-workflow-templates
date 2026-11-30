@@ -1,0 +1,614 @@
+{
+  "name": "Send Readwise Reader Articles to Telegram",
+  "nodes": [
+    {
+      "id": "send-readwise-reader-articles-to-telegram-manual",
+      "name": "Check Reader manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-schedule",
+      "name": "Check Reader every ten minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 */10 * * * *"
+            }
+          ]
+        }
+      },
+      "position": [
+        235,
+        0
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-state",
+      "name": "Read the sync checkpoint",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_READER_SYNC_TABLE_ID"
+        },
+        "matchType": "anyCondition",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "cursor"
+            },
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "pending"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "position": [
+        470,
+        0
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-settings",
+      "name": "Set the Telegram chat and first sync",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function readerTimestamp(value) {\n  if (typeof value !== \"string\") return null;\n  const match = /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.(\\d{1,6}))?(?:Z|[+-]\\d{2}:\\d{2})$/.exec(\n    value,\n  );\n  const millis = match ? Date.parse(value) : NaN;\n  if (!Number.isFinite(millis)) return null;\n  const micros = millis * 1000 + (Number((match[1] ?? \"\").padEnd(6, \"0\").slice(3)) || 0);\n  return Number.isSafeInteger(micros) ? micros : null;\n}\n\nfunction readerWindow(settings, last, now) {\n  const { chatId, initialAfter } = settings;\n  if (typeof chatId !== \"string\" || !/^-?[1-9]\\d{0,14}$/.test(chatId))\n    throw Error(\"Enter the exact numeric Telegram chat ID.\");\n  const upper = readerTimestamp(now);\n  const lower = last ?? (initialAfter ? readerTimestamp(initialAfter) : upper - 600_000_000);\n  if (!Number.isSafeInteger(lower) || lower < 0 || lower > upper)\n    throw Error(\"Set a valid first sync date at or before the current time.\");\n  return { chatId, lower, upper };\n}\n\nconst settings = { chatId: \"YOUR_TELEGRAM_CHAT_ID\", initialAfter: \"\" };\nconst rows = $input.all().map((item) => item.json);\nconst pending = rows.find((x) => x.status === \"pending\");\nif (pending) throw Error(\"Inspect this Telegram send before resuming: \" + pending.request_key);\nconst checkpoints = rows.filter((x) => x.status === \"cursor\");\nif (\n  checkpoints.length > 1 ||\n  checkpoints.some((x) => x.request_key !== \"cursor\" || !Number.isSafeInteger(x.stamp))\n)\n  throw Error(\"The Reader state table must have one valid checkpoint.\");\nreturn [{ json: readerWindow(settings, checkpoints[0]?.stamp ?? null, new Date().toISOString()) }];\n"
+      },
+      "position": [
+        705,
+        0
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-read",
+      "name": "Read the next Reader document page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "https://readwise.io/api/v3/list/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageCursor",
+                    "value": "={{ $response.body?.nextPageCursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.body?.nextPageCursor === null }}",
+              "limitPagesFetched": true,
+              "maxRequests": 16,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        940,
+        0
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-collect",
+      "name": "Select updated articles with no children",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function readerTimestamp(value) {\n  if (typeof value !== \"string\") return null;\n  const match = /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.(\\d{1,6}))?(?:Z|[+-]\\d{2}:\\d{2})$/.exec(\n    value,\n  );\n  const millis = match ? Date.parse(value) : NaN;\n  if (!Number.isFinite(millis)) return null;\n  const micros = millis * 1000 + (Number((match[1] ?? \"\").padEnd(6, \"0\").slice(3)) || 0);\n  return Number.isSafeInteger(micros) ? micros : null;\n}\n\nfunction readwisePage(state, body, window, pageLimit) {\n  if (!Array.isArray(body?.results) || !Object.hasOwn(body, \"nextPageCursor\")) {\n    throw Error(\"Reader did not return a complete document page.\");\n  }\n  const cursor = body.nextPageCursor;\n  if (\n    cursor !== null &&\n    (typeof cursor !== \"string\" ||\n      !cursor ||\n      cursor.length > 2048 ||\n      state.cursors.includes(cursor))\n  ) {\n    throw Error(\"Reader returned an invalid or repeated page cursor.\");\n  }\n  const seen = new Set(state.seen),\n    parents = new Set(state.parents);\n  for (const item of body.results) {\n    const id = item?.id;\n    if (\n      typeof id !== \"string\" ||\n      !/^[A-Za-z0-9_-]{1,120}$/.test(id) ||\n      seen.has(id) ||\n      typeof item.category !== \"string\"\n    ) {\n      throw Error(\"Reader returned a repeated or malformed document ID.\");\n    }\n    seen.add(id);\n    const parent = item.parent_id;\n    if (typeof parent === \"string\" && /^[A-Za-z0-9_-]{1,120}$/.test(parent)) parents.add(parent);\n    else if (\n      (parent !== null && parent !== undefined) ||\n      [\"highlight\", \"note\"].includes(item.category)\n    ) {\n      throw Error(\"Reader did not identify the parent of a child document.\");\n    }\n    if (item.category !== \"article\") continue;\n    const updated = readerTimestamp(item.updated_at);\n    if (updated === null) throw Error(\"Reader did not return the update time of an article.\");\n    if (updated <= window.lower || updated > window.upper) continue;\n    if (state.articles.length >= 250)\n      throw Error(\n        \"This window has more than 250 updated articles. Choose a more recent first sync date or narrow the backlog.\",\n      );\n    const clean = (value, limit) => (typeof value === \"string\" ? value.trim().slice(0, limit) : \"\");\n    const external = clean(item.source_url, 900),\n      fallback = clean(item.url, 900);\n    const isLink = (value) => /^https?:\\/\\/[^\\s/?#]+(?:[/?#][^\\s]*)?$/i.test(value);\n    const url = isLink(external) ? external : isLink(fallback) ? fallback : \"\";\n    const title = clean(item.title, 400),\n      author = clean(item.author, 200),\n      summary = clean(item.summary, 4000);\n    state.articles.push({\n      id,\n      updated,\n      savedAt: readerTimestamp(item.saved_at) === null ? null : item.saved_at,\n      title,\n      author,\n      summary,\n      url,\n    });\n  }\n  if (cursor !== null) {\n    state.cursors.push(cursor);\n    if (state.cursors.length >= pageLimit)\n      throw Error(\"Reader exceeded the page limit. No messages were sent.\");\n  }\n  state.seen = [...seen];\n  state.parents = [...parents];\n  state.cursor = cursor;\n  return state;\n}\n\nfunction readerLeafNotices(state) {\n  if (state.cursor !== null) throw Error(\"Reader pagination stopped before its last page.\");\n  const parents = new Set(state.parents);\n  return state.articles\n    .filter((article) => !parents.has(article.id))\n    .sort((a, b) => a.updated - b.updated || a.id.localeCompare(b.id))\n    .map((article) => {\n      if (!article.url || !article.title)\n        throw Error(\"A matching article did not include its title and link.\");\n      const heading = article.title + (article.author ? \" by \" + article.author : \"\");\n      const maxSummary = 4096 - heading.length - article.url.length - 4;\n      const summary =\n        article.summary.length > maxSummary\n          ? article.summary.slice(0, maxSummary - 1).trimEnd() + \"…\"\n          : article.summary;\n      const text = heading + (summary ? \"\\n\\n\" + summary : \"\") + \"\\n\\n\" + article.url;\n      return {\n        id: article.id,\n        updated: article.updated,\n        savedAt: article.savedAt,\n        key: \"reader:\" + article.id + \":\" + article.updated,\n        text,\n      };\n    });\n}\n\nconst window = $(\"Set the Telegram chat and first sync\").first().json,\n  pages = $input.all();\nlet state = { cursor: null, cursors: [], seen: [], parents: [], articles: [] };\nfor (const item of pages) {\n  if (item.json.statusCode !== 200) throw Error(\"Reader returned an invalid response.\");\n  state = readwisePage(state, item.json.body, window, 16);\n}\nconst notices = readerLeafNotices(state);\nreturn notices.length ? notices.map((notice) => ({ json: notice })) : [{ json: { empty: true } }];\n"
+      },
+      "position": [
+        1175,
+        0
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-empty",
+      "name": "Are there articles to send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.empty !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1410,
+        0
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-loop",
+      "name": "Process Reader articles individually",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        0,
+        260
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-prior",
+      "name": "Check the article notification ledger",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_READER_SYNC_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.key }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "position": [
+        235,
+        260
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-Check the selected article",
+      "name": "Check the selected article",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const notice = $(\"Process Reader articles individually\").itemMatching(0).json;\nconst rows = $input\n  .all()\n  .map((x) => x.json)\n  .filter((row) => row.request_key !== undefined);\nif (\n  rows.length > 1 ||\n  rows.some((row) => row.request_key !== notice.key || row.status !== \"confirmed\")\n)\n  throw Error(\"Inspect the saved Telegram notification \" + notice.key + \" before continuing.\");\nreturn [{ json: { ...notice, confirmed: rows.length === 1 }, pairedItem: { item: 0 } }];\n"
+      },
+      "position": [
+        470,
+        260
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-check",
+      "name": "Has this article already been sent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.confirmed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        705,
+        260
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-reserve",
+      "name": "Reserve the article notification",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_READER_SYNC_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_key": "={{ $json.key }}",
+            "status": "pending",
+            "stamp": "={{ $json.updated }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        940,
+        260
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-relay",
+      "name": "Send the selected article to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Set the Telegram chat and first sync').first().json.chatId }}",
+        "text": "={{ $('Check the selected article').itemMatching(0).json.text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;') }}",
+        "replyMarkup": "none",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "position": [
+        1175,
+        260
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-confirm",
+      "name": "Check the Telegram message receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function telegramReadwiseReceipt(message, chatId, notice) {\n  const id = message?.messageId ?? message?.message_id;\n  if (\n    !Number.isSafeInteger(id) ||\n    id <= 0 ||\n    !Number.isSafeInteger(message?.chat?.id) ||\n    String(message.chat.id) !== chatId ||\n    message.text !== notice.text\n  ) {\n    throw Error(\n      \"Telegram did not confirm message \" +\n        notice.key +\n        \". Check the configured chat before retrying.\",\n    );\n  }\n  return { articleId: notice.id, notification: notice.key, messageId: id, savedAt: notice.savedAt };\n}\n\nconst notice = $(\"Check the selected article\").itemMatching(0).json,\n  message = $input.first().json;\nif (message.ok !== true) throw Error(\"Inspect this Telegram send before resuming: \" + notice.key);\nconst receipt = telegramReadwiseReceipt(\n  message.result,\n  $(\"Set the Telegram chat and first sync\").first().json.chatId,\n  notice,\n);\nreturn [\n  { json: { ...receipt, key: notice.key, updated: notice.updated }, pairedItem: { item: 0 } },\n];\n"
+      },
+      "position": [
+        1410,
+        260
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-record",
+      "name": "Record the confirmed message",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_READER_SYNC_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.key }}"
+            },
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "pending"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "confirmed",
+            "stamp": "={{ $json.updated }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        520
+      ]
+    },
+    {
+      "id": "send-readwise-reader-articles-to-telegram-finish",
+      "name": "Advance the Reader checkpoint",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_READER_SYNC_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "cursor"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_key": "cursor",
+            "status": "cursor",
+            "stamp": "={{ $('Set the Telegram chat and first sync').first().json.upper }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        235,
+        520
+      ]
+    }
+  ],
+  "connections": {
+    "Check Reader manually": {
+      "main": [
+        [
+          {
+            "node": "Read the sync checkpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the sync checkpoint": {
+      "main": [
+        [
+          {
+            "node": "Set the Telegram chat and first sync",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the Telegram chat and first sync": {
+      "main": [
+        [
+          {
+            "node": "Read the next Reader document page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the next Reader document page": {
+      "main": [
+        [
+          {
+            "node": "Select updated articles with no children",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select updated articles with no children": {
+      "main": [
+        [
+          {
+            "node": "Are there articles to send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are there articles to send?": {
+      "main": [
+        [
+          {
+            "node": "Process Reader articles individually",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Advance the Reader checkpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Reader every ten minutes": {
+      "main": [
+        [
+          {
+            "node": "Read the sync checkpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Reader articles individually": {
+      "main": [
+        [
+          {
+            "node": "Advance the Reader checkpoint",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check the article notification ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the article notification ledger": {
+      "main": [
+        [
+          {
+            "node": "Check the selected article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the selected article": {
+      "main": [
+        [
+          {
+            "node": "Has this article already been sent?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has this article already been sent?": {
+      "main": [
+        [
+          {
+            "node": "Process Reader articles individually",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reserve the article notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve the article notification": {
+      "main": [
+        [
+          {
+            "node": "Send the selected article to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send the selected article to Telegram": {
+      "main": [
+        [
+          {
+            "node": "Check the Telegram message receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the Telegram message receipt": {
+      "main": [
+        [
+          {
+            "node": "Record the confirmed message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record the confirmed message": {
+      "main": [
+        [
+          {
+            "node": "Process Reader articles individually",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "pinData": {}
+}
