@@ -1,0 +1,679 @@
+{
+  "name": "Append Webflow Form Submissions to Google Sheets",
+  "nodes": [
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-hook",
+      "name": "Receive the Webflow submission",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        100
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "append-webflow-form-submissions-to-google-sheets",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-admit",
+      "name": "Verify Webflow and set the destination",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function signedWebflowBody(headers, data, secret, now, crypto) {\n  const timestamp = headers?.[\"x-webflow-timestamp\"];\n  const signature = headers?.[\"x-webflow-signature\"];\n  if (\n    typeof timestamp !== \"string\" ||\n    !/^\\d{13}$/.test(timestamp) ||\n    Math.abs(now - Number(timestamp)) > 300000 ||\n    typeof signature !== \"string\" ||\n    !/^[0-9a-f]{64}$/i.test(signature) ||\n    !data\n  )\n    return false;\n  const digest = crypto\n    .createHmac(\"sha256\", secret)\n    .update(timestamp + \":\")\n    .update(data)\n    .digest(\"hex\");\n  const submitted = signature.toLowerCase();\n  let difference = 0;\n  for (let index = 0; index < digest.length; index++)\n    difference |= digest.charCodeAt(index) ^ submitted.charCodeAt(index);\n  return difference === 0;\n}\n\nfunction prepareSubmission(event, headers, signable, secret, config, now, crypto) {\n  const reject = (status, error) => ({ status, response: { error }, work: false, submission: {} });\n  const { siteId, spreadsheetId, tab } = config;\n  const objectId = /^[0-9a-f]{24}$/i;\n  if (\n    !objectId.test(siteId) ||\n    !/^[A-Za-z0-9_-]{15,}$/.test(spreadsheetId) ||\n    /^YOUR_/.test(spreadsheetId) ||\n    typeof tab !== \"string\" ||\n    !/^[^\\r\\n\\0]{1,100}$/.test(tab) ||\n    typeof secret !== \"string\" ||\n    secret.length < 16\n  )\n    return reject(503, \"Configure the Webflow site, signing secret, spreadsheet and tab.\");\n  if (!signedWebflowBody(headers, signable, secret, now, crypto))\n    return reject(401, \"Invalid Webflow signature or timestamp.\");\n  const payload = event?.payload;\n  if (event?.triggerType !== \"form_submission\" || payload?.siteId !== siteId) {\n    return reject(403, \"This webhook accepts submissions for the configured Webflow site.\");\n  }\n  if (\n    !objectId.test(payload.id ?? \"\") ||\n    typeof payload.data !== \"object\" ||\n    !payload.data ||\n    Array.isArray(payload.data)\n  ) {\n    return reject(400, \"The signed form is missing its submission ID or field data.\");\n  }\n  const received = typeof payload.submittedAt === \"string\" ? Date.parse(payload.submittedAt) : NaN;\n  const date = Number.isFinite(received)\n    ? new Date(received).toISOString()\n    : new Date(now).toISOString();\n  const fields = Object.fromEntries(\n    Object.entries(payload.data).map(([name, value]) => [\n      name,\n      value == null ? \"\" : typeof value === \"object\" ? JSON.stringify(value) : value,\n    ]),\n  );\n  fields.Date = date;\n  fields[\"Webflow Submission ID\"] = payload.id;\n  if (Object.keys(fields).some((name) => !name.trim()))\n    return reject(400, \"Every submitted field must have a column name.\");\n  const tabRange = \"'\" + tab.replaceAll(\"'\", \"''\") + \"'\";\n  return {\n    status: 200,\n    response: { accepted: true },\n    work: true,\n    submission: {\n      key: \"submission:\" + siteId + \":\" + payload.id,\n      id: payload.id,\n      fields,\n      spreadsheetId,\n      tabRange,\n    },\n  };\n}\n\nconst crypto = require(\"crypto\");\nconst config = {\n  siteId: \"YOUR_WEBFLOW_SITE_ID\",\n  spreadsheetId: \"YOUR_GOOGLE_SPREADSHEET_ID\",\n  tab: \"Webflow Submissions\",\n};\nconst { headers } = $input.first().json;\nlet secret, raw, body;\ntry {\n  secret = $env.WEBFLOW_WEBHOOK_SECRET;\n} catch {}\ntry {\n  raw = await helpers.getBinaryDataBuffer(0, \"data\");\n  body = JSON.parse(Buffer.from(raw).toString(\"utf8\"));\n} catch {}\nreturn [{ json: prepareSubmission(body, headers, raw, secret, config, Date.now(), crypto) }];\n"
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-accepted",
+      "name": "Is the submission valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        400,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "caseSensitive": true
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "append-webflow-form-submissions-to-google-sheets-accepted",
+              "leftValue": "={{ $json.work }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-prior",
+      "name": "Find the submission reservation",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        600,
+        100
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_WEBFLOW_SUBMISSION_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $(\"Verify Webflow and set the destination\").first().json.submission.key }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-new",
+      "name": "Is this a new submission?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "caseSensitive": true
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "append-webflow-form-submissions-to-google-sheets-new",
+              "leftValue": "={{ !$json.request_key }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-reserve",
+      "name": "Reserve this submission ID",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        100
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_WEBFLOW_SUBMISSION_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_key": "={{ $(\"Verify Webflow and set the destination\").first().json.submission.key }}",
+            "status": "reserved",
+            "receipt": ""
+          },
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-fresh",
+      "name": "Acknowledge the reserved submission",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "if (\n  $input.first().json.request_key !==\n  $(\"Verify Webflow and set the destination\").first().json.submission.key\n)\n  throw new Error(\"Could not reserve the Webflow submission.\");\nreturn [{ json: { status: 200, work: true, response: { accepted: true } } }];\n"
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-duplicate",
+      "name": "Acknowledge the duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { status: 200, work: false, response: { accepted: true, duplicate: true } } }];\n"
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-ack",
+      "name": "Acknowledge the Webflow request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        290
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-work",
+      "name": "Should this submission be written?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        200,
+        290
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "caseSensitive": true
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "append-webflow-form-submissions-to-google-sheets-work",
+              "leftValue": "={{ $json.work }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-read",
+      "name": "Read row 1 headers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        290
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\"+encodeURIComponent($(\"Verify Webflow and set the destination\").first().json.submission.spreadsheetId)+\"/values/\"+encodeURIComponent($(\"Verify Webflow and set the destination\").first().json.submission.tabRange+\"!1:1\")+\"?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-plan",
+      "name": "Map the submission to columns",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        290
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function sheetColumn(number) {\n  let letters = \"\";\n  for (let index = number; index > 0; index = Math.floor((index - 1) / 26)) {\n    letters = String.fromCharCode(65 + ((index - 1) % 26)) + letters;\n  }\n  return letters;\n}\n\nfunction prepareRow(submission, response) {\n  const header = response?.values?.[0] ?? [];\n  if (\n    !Array.isArray(header) ||\n    header.some((name) => typeof name !== \"string\" || !name.trim()) ||\n    new Set(header).size !== header.length\n  )\n    throw new Error(\"The destination needs unique, contiguous headers in row 1.\");\n  const { spreadsheetId, tabRange, fields } = submission;\n  const added = Object.keys(fields).filter((name) => !header.includes(name));\n  const columns = [...header, ...added];\n  const lastColumn = sheetColumn(columns.length);\n  const writeHeaders = added.length\n    ? {\n        spreadsheetId,\n        range: tabRange + \"!\" + sheetColumn(header.length + 1) + \"1:\" + lastColumn + \"1\",\n        values: [added],\n        valueInputOption: \"RAW\",\n        includeValuesInResponse: true,\n        responseValueRenderOption: \"UNFORMATTED_VALUE\",\n      }\n    : null;\n  const row = {\n    spreadsheetId,\n    range: tabRange + \"!A1:\" + lastColumn,\n    insertDataOption: \"INSERT_ROWS\",\n    values: [columns.map((name) => (Object.hasOwn(fields, name) ? fields[name] : \"\"))],\n    valueInputOption: \"RAW\",\n    includeValuesInResponse: true,\n    responseValueRenderOption: \"UNFORMATTED_VALUE\",\n  };\n  return { writeHeaders, row };\n}\nreturn [\n  {\n    json: prepareRow(\n      $(\"Verify Webflow and set the destination\").first().json.submission,\n      $input.first().json,\n    ),\n  },\n];\n"
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-need",
+      "name": "Are any headers missing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        290
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "caseSensitive": true
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "append-webflow-form-submissions-to-google-sheets-need",
+              "leftValue": "={{ !!$json.writeHeaders }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-header",
+      "name": "Write the new headers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        290
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\"+encodeURIComponent($(\"Verify Webflow and set the destination\").first().json.submission.spreadsheetId)+\"/values/\"+encodeURIComponent($(\"Map the submission to columns\").first().json.writeHeaders.range)+ \"?\"+\"valueInputOption=RAW&includeValuesInResponse=true&responseValueRenderOption=UNFORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ ({values:$(\"Map the submission to columns\").first().json.writeHeaders.values}) }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-check",
+      "name": "Confirm the new headers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        290
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function sheetReceipt(request, confirmation) {\n  const receipt = confirmation?.updates ?? confirmation;\n  const expected = request.values[0];\n  const actual = receipt?.updatedData?.values?.[0];\n  const scope = request.range.slice(0, request.range.lastIndexOf(\"!\"));\n  const confirmedAt = receipt?.updatedRange ?? \"\";\n  const confirmedTab =\n    typeof confirmedAt === \"string\" && confirmedAt.slice(0, confirmedAt.lastIndexOf(\"!\"));\n  const expectedTab = scope.slice(1, -1).replaceAll(\"''\", \"'\");\n  if (\n    (confirmedTab !== scope && confirmedTab !== expectedTab) ||\n    confirmation?.spreadsheetId !== request.spreadsheetId ||\n    receipt?.updatedRows !== 1 ||\n    typeof receipt.updatedRange !== \"string\" ||\n    !Array.isArray(actual) ||\n    actual.length > expected.length ||\n    expected.some((value, index) => value !== (actual[index] ?? \"\"))\n  ) {\n    throw new Error(\n      \"Google Sheets did not confirm the expected values. Check the tab before replaying the submission.\",\n    );\n  }\n  return receipt.updatedRange;\n}\nsheetReceipt($(\"Map the submission to columns\").first().json.writeHeaders, $input.first().json);\nreturn [{ json: { ready: true } }];\n"
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-append",
+      "name": "Append the form row",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        290
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\"+encodeURIComponent($(\"Verify Webflow and set the destination\").first().json.submission.spreadsheetId)+\"/values/\"+encodeURIComponent($(\"Map the submission to columns\").first().json.row.range)+\":append?insertDataOption=INSERT_ROWS&\"+\"valueInputOption=RAW&includeValuesInResponse=true&responseValueRenderOption=UNFORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ ({values:$(\"Map the submission to columns\").first().json.row.values}) }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": false
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-receipt",
+      "name": "Confirm the appended row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        480
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function sheetReceipt(request, confirmation) {\n  const receipt = confirmation?.updates ?? confirmation;\n  const expected = request.values[0];\n  const actual = receipt?.updatedData?.values?.[0];\n  const scope = request.range.slice(0, request.range.lastIndexOf(\"!\"));\n  const confirmedAt = receipt?.updatedRange ?? \"\";\n  const confirmedTab =\n    typeof confirmedAt === \"string\" && confirmedAt.slice(0, confirmedAt.lastIndexOf(\"!\"));\n  const expectedTab = scope.slice(1, -1).replaceAll(\"''\", \"'\");\n  if (\n    (confirmedTab !== scope && confirmedTab !== expectedTab) ||\n    confirmation?.spreadsheetId !== request.spreadsheetId ||\n    receipt?.updatedRows !== 1 ||\n    typeof receipt.updatedRange !== \"string\" ||\n    !Array.isArray(actual) ||\n    actual.length > expected.length ||\n    expected.some((value, index) => value !== (actual[index] ?? \"\"))\n  ) {\n    throw new Error(\n      \"Google Sheets did not confirm the expected values. Check the tab before replaying the submission.\",\n    );\n  }\n  return receipt.updatedRange;\n}\nconst { id, spreadsheetId } = $(\"Verify Webflow and set the destination\").first().json.submission;\nreturn [\n  {\n    json: {\n      id,\n      spreadsheetId,\n      updatedRange: sheetReceipt(\n        $(\"Map the submission to columns\").first().json.row,\n        $input.first().json,\n      ),\n    },\n  },\n];\n"
+      }
+    },
+    {
+      "id": "append-webflow-form-submissions-to-google-sheets-finish",
+      "name": "Record the append receipt",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        200,
+        480
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_WEBFLOW_SUBMISSION_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $(\"Verify Webflow and set the destination\").first().json.submission.key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "appended",
+            "receipt": "={{ JSON.stringify($json) }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Receive the Webflow submission": {
+      "main": [
+        [
+          {
+            "node": "Verify Webflow and set the destination",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Webflow and set the destination": {
+      "main": [
+        [
+          {
+            "node": "Is the submission valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the submission valid?": {
+      "main": [
+        [
+          {
+            "node": "Find the submission reservation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge the Webflow request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the submission reservation": {
+      "main": [
+        [
+          {
+            "node": "Is this a new submission?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this a new submission?": {
+      "main": [
+        [
+          {
+            "node": "Reserve this submission ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge the duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve this submission ID": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the reserved submission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the reserved submission": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the Webflow request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the duplicate": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the Webflow request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the Webflow request": {
+      "main": [
+        [
+          {
+            "node": "Should this submission be written?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should this submission be written?": {
+      "main": [
+        [
+          {
+            "node": "Read row 1 headers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Read row 1 headers": {
+      "main": [
+        [
+          {
+            "node": "Map the submission to columns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map the submission to columns": {
+      "main": [
+        [
+          {
+            "node": "Are any headers missing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are any headers missing?": {
+      "main": [
+        [
+          {
+            "node": "Write the new headers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append the form row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write the new headers": {
+      "main": [
+        [
+          {
+            "node": "Confirm the new headers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the new headers": {
+      "main": [
+        [
+          {
+            "node": "Append the form row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append the form row": {
+      "main": [
+        [
+          {
+            "node": "Confirm the appended row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the appended row": {
+      "main": [
+        [
+          {
+            "node": "Record the append receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false
+  }
+}

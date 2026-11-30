@@ -783,6 +783,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Download Rendered HTML as a PDF](workflows/download-rendered-html-as-pdf/) - Open a GET webhook URL to render configured HTML with CustomJS and receive the PDF in the same response.
 - [Send Readwise Reader Articles to Telegram](workflows/send-readwise-reader-articles-to-telegram/) - Check Readwise Reader every ten minutes and send updated articles without child documents to one Telegram chat.
 - [Get National Weather Service Forecasts in Slack](workflows/get-nws-forecasts-in-slack/) - Run /weather in Slack to look up a U.S. city and post its National Weather Service forecast in the conversation.
+- [Append Webflow Form Submissions to Google Sheets](workflows/append-webflow-form-submissions-to-google-sheets/) - Record each signed Webflow form submission in Google Sheets, with its submitted fields and date.
 
 ## Content
 
