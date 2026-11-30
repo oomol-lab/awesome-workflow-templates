@@ -985,6 +985,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Track GitHub Releases in GitLab](workflows/track-github-releases-in-gitlab/) - Check one GitHub repository each week and open a GitLab issue for its newest release when the version has no existing issue.
 - [Serve a Static HTML Page](workflows/serve-a-static-html-page/) - Open a GET webhook URL to display a fixed HTML document in a browser.
 - [Validate Bearer Webhook Requests](workflows/validate-bearer-webhook-requests/) - Protect a POST webhook with a Bearer token and check that its JSON body contains the configured fields.
+- [Summarize GitHub Releases in Slack](workflows/summarize-github-release-feeds-in-slack/) - Read the first release in each configured GitHub Atom feed and post a categorized Chinese summary in Slack.
 
 ## Communication
 
