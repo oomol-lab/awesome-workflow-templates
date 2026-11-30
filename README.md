@@ -788,6 +788,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Append Webflow Form Submissions to Google Sheets](workflows/append-webflow-form-submissions-to-google-sheets/) - Record each signed Webflow form submission in Google Sheets, with its submitted fields and date.
 - [Receive New Acuity Appointments](workflows/receive-acuity-booked-appointments/) - Verify Acuity Scheduling callbacks for new bookings and return the matching appointment details in n8n.
 - [Sync Syncro Ticket Status to Clockify Projects](workflows/sync-syncro-ticket-status-to-clockify/) - Archive matching Clockify projects when a Syncro ticket is resolved and restore them when it reopens.
+- [Download Google Slides Thumbnails](workflows/download-google-slides-thumbnails/) - Download a PNG thumbnail for every slide in one Google Slides presentation.
 
 ## Content
 

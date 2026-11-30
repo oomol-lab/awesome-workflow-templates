@@ -1,0 +1,160 @@
+{
+  "name": "Download Google Slides Thumbnails",
+  "nodes": [
+    {
+      "id": "download-google-slides-thumbnails-start",
+      "name": "Choose a Google presentation",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "download-google-slides-thumbnails-settings",
+      "name": "Set presentation ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        230,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function selectedPresentation(value) {\n  if (\n    typeof value !== \"string\" ||\n    !/^[A-Za-z0-9_-]{6,220}$/.test(value) ||\n    value.startsWith(\"YOUR_\")\n  ) {\n    throw new Error(\"Supply the presentation ID from its Google Slides URL.\");\n  }\n  return value;\n}\n\nconst presentationId = \"YOUR_GOOGLE_PRESENTATION_ID\";\nreturn [{ json: { presentationId: selectedPresentation(presentationId) } }];\n"
+      }
+    },
+    {
+      "id": "download-google-slides-thumbnails-list",
+      "name": "List every slide",
+      "type": "n8n-nodes-base.googleSlides",
+      "typeVersion": 1,
+      "position": [
+        460,
+        180
+      ],
+      "parameters": {
+        "resource": "presentation",
+        "operation": "getSlides",
+        "authentication": "oAuth2",
+        "presentationId": "={{ $json.presentationId }}",
+        "returnAll": true
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "download-google-slides-thumbnails-pages",
+      "name": "Check slide page IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        690,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function slidePageIds(slides) {\n  const ids = (slides ?? []).map((slide) => slide?.objectId);\n  if (\n    ids.some((id) => typeof id !== \"string\" || !/^[A-Za-z0-9_:-]{1,100}$/.test(id)) ||\n    new Set(ids).size !== ids.length\n  ) {\n    throw new Error(\"Google Slides returned invalid or duplicate slide IDs.\");\n  }\n  return ids;\n}\n\nconst slides = $input.all().map((item) => item.json);\nif (slides.length === 1 && (!slides[0] || Object.keys(slides[0]).length === 0)) return [];\nreturn slidePageIds(slides).map((pageObjectId, index) => ({\n  json: { pageObjectId },\n  pairedItem: { item: index },\n}));\n"
+      }
+    },
+    {
+      "id": "download-google-slides-thumbnails-thumbnail",
+      "name": "Get the slide thumbnail",
+      "type": "n8n-nodes-base.googleSlides",
+      "typeVersion": 1,
+      "position": [
+        920,
+        180
+      ],
+      "parameters": {
+        "resource": "page",
+        "operation": "getThumbnail",
+        "authentication": "oAuth2",
+        "presentationId": "={{ $(\"Set presentation ID\").first().json.presentationId }}",
+        "pageObjectId": "={{ $json.pageObjectId }}",
+        "download": true,
+        "binaryProperty": "data"
+      }
+    },
+    {
+      "id": "download-google-slides-thumbnails-confirm",
+      "name": "Verify the downloaded PNGs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1150,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function verifyThumbnailPng(bytes, width, height) {\n  const signal = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];\n  const end = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];\n  const uint32 = (offset) =>\n    bytes[offset] * 16777216 +\n    bytes[offset + 1] * 65536 +\n    bytes[offset + 2] * 256 +\n    bytes[offset + 3];\n  if (\n    !bytes ||\n    bytes.length < 45 ||\n    signal.some((byte, i) => bytes[i] !== byte) ||\n    end.some((byte, i) => bytes[bytes.length - end.length + i] !== byte) ||\n    !Number.isInteger(width) ||\n    width <= 0 ||\n    !Number.isInteger(height) ||\n    height <= 0 ||\n    uint32(16) !== width ||\n    uint32(20) !== height\n  ) {\n    throw new Error(\n      \"The downloaded file is missing or does not match the Google Slides PNG dimensions.\",\n    );\n  }\n}\n\nconst confirmed = [];\nconst items = $input.all();\nfor (let index = 0; index < items.length; index++) {\n  const item = items[index],\n    { width, height } = item.json;\n  const { pageObjectId } = $(\"Check slide page IDs\").itemMatching(index).json;\n  const file = item.binary?.data;\n  if (file?.fileName !== pageObjectId + \".png\")\n    throw new Error(\"Google Slides returned a file for another page.\");\n  verifyThumbnailPng(await helpers.getBinaryDataBuffer(index, \"data\"), width, height);\n  confirmed.push({\n    json: { pageObjectId, width, height },\n    binary: item.binary,\n    pairedItem: { item: index },\n  });\n}\nreturn confirmed;\n"
+      }
+    }
+  ],
+  "connections": {
+    "Choose a Google presentation": {
+      "main": [
+        [
+          {
+            "node": "Set presentation ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set presentation ID": {
+      "main": [
+        [
+          {
+            "node": "List every slide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List every slide": {
+      "main": [
+        [
+          {
+            "node": "Check slide page IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check slide page IDs": {
+      "main": [
+        [
+          {
+            "node": "Get the slide thumbnail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get the slide thumbnail": {
+      "main": [
+        [
+          {
+            "node": "Verify the downloaded PNGs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  }
+}
