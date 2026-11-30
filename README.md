@@ -263,6 +263,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Create Azure DevOps Tasks from Elasticsearch Alerts](workflows/elasticsearch-alert-to-azure-devops-task/) - Count matching Elasticsearch documents each day and create an Azure DevOps Task when there is at least one match.
 - [Monitor Disk Space with SSH](workflows/monitor-disk-space-with-ssh/) - Check one remote host every 30 minutes and send disk usage changes to Telegram, with email as a fallback.
 - [Todoist Task Creator](workflows/todoist-task-creator/) - Create one task in the selected Todoist project and return the full task record.
+- [Process Outlook Purchase Orders from Excel](workflows/process-outlook-excel-purchase-orders/) - Validate emailed XLSX purchase orders, reply in the original Outlook conversation and return accepted order details.
 
 ## Marketing
 
