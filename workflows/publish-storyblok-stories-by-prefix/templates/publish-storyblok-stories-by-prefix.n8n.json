@@ -1,0 +1,291 @@
+{
+  "name": "Publish Storyblok Stories by Prefix",
+  "nodes": [
+    {
+      "id": "publish-storyblok-stories-by-prefix-start",
+      "name": "Run the publication",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "publish-storyblok-stories-by-prefix-config",
+      "name": "Choose the Storyblok space and prefix",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function storyId(value) {\n  const id = typeof value === \"number\" && Number.isSafeInteger(value) ? String(value) : value;\n  return typeof id === \"string\" && /^[1-9][0-9]{0,19}$/.test(id) ? id : null;\n}\n\nfunction storyConfig({ region, spaceId, prefix }) {\n  const hosts = {\n    eu: \"mapi.storyblok.com\",\n    us: \"api-us.storyblok.com\",\n    ca: \"api-ca.storyblok.com\",\n    ap: \"api-ap.storyblok.com\",\n    cn: \"app.storyblokchina.cn\",\n  };\n  const id = storyId(spaceId);\n  if (!Object.hasOwn(hosts, region) || !id || typeof prefix !== \"string\" || !prefix.trim()) {\n    throw Error(\"Set a valid Storyblok region, space ID and nonempty slug prefix.\");\n  }\n  return {\n    spaceId: id,\n    prefix,\n    baseUrl: \"https://\" + hosts[region] + \"/v1/spaces/\" + id + \"/stories\",\n  };\n}\nreturn [{ json: storyConfig({ region: \"eu\", spaceId: \"\", prefix: \"release\" }) }];\n"
+      },
+      "position": [
+        225,
+        0
+      ]
+    },
+    {
+      "id": "publish-storyblok-stories-by-prefix-list",
+      "name": "List the first 50 matching stories",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.baseUrl+\"?starts_with=\"+encodeURIComponent($json.prefix)+\"&per_page=50\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "timeout": 25000,
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        450,
+        0
+      ]
+    },
+    {
+      "id": "publish-storyblok-stories-by-prefix-plan",
+      "name": "Validate the publish order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function storyId(value) {\n  const id = typeof value === \"number\" && Number.isSafeInteger(value) ? String(value) : value;\n  return typeof id === \"string\" && /^[1-9][0-9]{0,19}$/.test(id) ? id : null;\n}\n\nfunction storyPlan(config, body) {\n  if (!Array.isArray(body?.stories) || body.stories.length > 50) {\n    throw Error(\"Storyblok did not return a valid first page of at most 50 stories.\");\n  }\n  const planned = body.stories.map((row) => storyId(row?.id));\n  if (planned.includes(null) || new Set(planned).size !== planned.length) {\n    throw Error(\"Storyblok returned a missing, invalid or duplicate story ID.\");\n  }\n  return { spaceId: config.spaceId, planned, confirmed: [], stopped: null };\n}\nreturn [\n  { json: storyPlan($(\"Choose the Storyblok space and prefix\").first().json, $input.first().json) },\n];\n"
+      },
+      "position": [
+        675,
+        0
+      ]
+    },
+    {
+      "id": "publish-storyblok-stories-by-prefix-gate",
+      "name": "Is another story ready to publish?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.stopped===null && $json.confirmed.length<$json.planned.length }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        900,
+        0
+      ]
+    },
+    {
+      "id": "publish-storyblok-stories-by-prefix-delay",
+      "name": "Space out Storyblok requests",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 0.4,
+        "unit": "seconds"
+      },
+      "position": [
+        1125,
+        0
+      ]
+    },
+    {
+      "id": "publish-storyblok-stories-by-prefix-publish",
+      "name": "Publish one story",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $(\"Choose the Storyblok space and prefix\").first().json.baseUrl+\"/\"+$json.planned[$json.confirmed.length]+\"/publish\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Cache-Control",
+              "value": "no-cache"
+            }
+          ]
+        },
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "timeout": 25000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        1350,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "publish-storyblok-stories-by-prefix-receipt",
+      "name": "Record the publication response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function storyId(value) {\n  const id = typeof value === \"number\" && Number.isSafeInteger(value) ? String(value) : value;\n  return typeof id === \"string\" && /^[1-9][0-9]{0,19}$/.test(id) ? id : null;\n}\n\nfunction storyUpdate(state, status, body) {\n  const id = state.planned[state.confirmed.length];\n  if (\n    status >= 200 &&\n    status < 300 &&\n    storyId(body?.story?.id) === id &&\n    body.story.published !== false\n  ) {\n    return { ...state, confirmed: [...state.confirmed, id] };\n  }\n  const rejected = [400, 401, 403, 404, 405, 409, 422, 429].includes(status);\n  return {\n    ...state,\n    stopped: {\n      storyId: id,\n      status: rejected ? \"rejected\" : \"indeterminate\",\n      ...(Number.isInteger(status) ? { httpStatus: status } : {}),\n    },\n  };\n}\n\nconst state = $(\"Is another story ready to publish?\").item.json;\nconst response = $input.first().json;\nreturn [{ json: storyUpdate(state, response.statusCode, response.body) }];\n"
+      },
+      "position": [
+        1575,
+        0
+      ]
+    },
+    {
+      "id": "publish-storyblok-stories-by-prefix-out",
+      "name": "Return the publication summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function storyResult(state) {\n  const { spaceId, planned, confirmed, stopped } = state;\n  return {\n    spaceId,\n    status: stopped?.status ?? (planned.length ? \"published\" : \"no_matches\"),\n    plannedStoryIds: planned,\n    confirmedStoryIds: confirmed,\n    stopped,\n    unattemptedStoryIds: planned.slice(confirmed.length + Number(stopped !== null)),\n  };\n}\nreturn [{ json: storyResult($input.first().json) }];\n"
+      },
+      "position": [
+        1800,
+        235
+      ]
+    }
+  ],
+  "connections": {
+    "Run the publication": {
+      "main": [
+        [
+          {
+            "node": "Choose the Storyblok space and prefix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose the Storyblok space and prefix": {
+      "main": [
+        [
+          {
+            "node": "List the first 50 matching stories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List the first 50 matching stories": {
+      "main": [
+        [
+          {
+            "node": "Validate the publish order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate the publish order": {
+      "main": [
+        [
+          {
+            "node": "Is another story ready to publish?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is another story ready to publish?": {
+      "main": [
+        [
+          {
+            "node": "Space out Storyblok requests",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the publication summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Space out Storyblok requests": {
+      "main": [
+        [
+          {
+            "node": "Publish one story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish one story": {
+      "main": [
+        [
+          {
+            "node": "Record the publication response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record the publication response": {
+      "main": [
+        [
+          {
+            "node": "Is another story ready to publish?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
