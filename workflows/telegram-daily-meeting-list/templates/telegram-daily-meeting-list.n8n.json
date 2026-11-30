@@ -1,0 +1,207 @@
+{
+  "name": "Telegram Daily Meeting List",
+  "nodes": [
+    {
+      "id": "telegram-daily-meeting-list-start",
+      "name": "Every morning at 6",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 6,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "telegram-daily-meeting-list-settings",
+      "name": "Set calendar day and chat",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function localDayWindow({ timeZone, scheduledAt }) {\n  const now = scheduledAt === undefined ? Date.now() : Date.parse(scheduledAt);\n  if (!Number.isFinite(now)) throw new Error(\"A valid schedule timestamp is required.\");\n  const formatter = new Intl.DateTimeFormat(\"en-CA-u-ca-iso8601\", {\n    timeZone,\n    year: \"numeric\",\n    month: \"2-digit\",\n    day: \"2-digit\",\n  });\n  const key = (instant) => {\n    const parts = Object.fromEntries(\n      formatter.formatToParts(new Date(instant)).map(({ type, value }) => [type, value]),\n    );\n    return parts.year + \"-\" + parts.month + \"-\" + parts.day;\n  };\n  const date = key(now);\n  const [year, month, day] = date.split(\"-\").map(Number);\n  const calendarDate = Date.UTC(year, month - 1, day);\n  const nextDate = new Date(calendarDate + 86400000).toISOString().slice(0, 10);\n  const boundary = (dateKey, center) => {\n    let low = center - 36 * 3600000,\n      high = center + 36 * 3600000;\n    while (low < high) {\n      const middle = Math.floor((low + high) / 2);\n      if (key(middle) < dateKey) low = middle + 1;\n      else high = middle;\n    }\n    return new Date(low).toISOString();\n  };\n  return {\n    timeMin: boundary(date, calendarDate),\n    timeMax: boundary(nextDate, calendarDate + 86400000),\n    timeZone,\n  };\n}\n\nfunction meetingConfig(calendarId, chatId, timeZone, scheduledAt) {\n  if (typeof calendarId !== \"string\" || !calendarId.trim() || calendarId === \"YOUR_CALENDAR_ID\")\n    throw new Error(\"Set the Google Calendar ID.\");\n  if (\n    typeof chatId !== \"string\" ||\n    chatId === \"@YOUR_TELEGRAM_CHANNEL\" ||\n    !/^-?[1-9][0-9]{0,18}$|^@[A-Za-z][A-Za-z0-9_]{4,31}$/.test(chatId)\n  ) {\n    throw new Error(\"Set the authorized Telegram chat ID or channel username.\");\n  }\n  return {\n    ...localDayWindow({ timeZone, scheduledAt }),\n    chatId,\n    endpoint: \"/calendars/\" + encodeURIComponent(calendarId) + \"/events\",\n  };\n}\n\nconst config = { calendarId: \"YOUR_CALENDAR_ID\", chatId: \"@YOUR_TELEGRAM_CHANNEL\" };\nreturn [\n  {\n    json: meetingConfig(\n      config.calendarId,\n      config.chatId,\n      $now.zoneName,\n      $input.first().json.timestamp,\n    ),\n  },\n];\n"
+      }
+    },
+    {
+      "id": "telegram-daily-meeting-list-read",
+      "name": "Read today’s meetings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://www.googleapis.com/calendar/v3\"+$json.endpoint }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "maxResults",
+              "value": "50"
+            },
+            {
+              "name": "singleEvents",
+              "value": "true"
+            },
+            {
+              "name": "timeMin",
+              "value": "={{ $json.timeMin }}"
+            },
+            {
+              "name": "timeMax",
+              "value": "={{ $json.timeMax }}"
+            },
+            {
+              "name": "timeZone",
+              "value": "={{ $json.timeZone }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "telegram-daily-meeting-list-format",
+      "name": "Format the meeting list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function calendarEvents(status, body) {\n  if (\n    status !== 200 ||\n    !body ||\n    typeof body !== \"object\" ||\n    Array.isArray(body) ||\n    body.error ||\n    (body.kind !== undefined && body.kind !== \"calendar#events\") ||\n    (body.items !== undefined && (!Array.isArray(body.items) || body.items.length > 50))\n  ) {\n    throw new Error(\"Google Calendar did not return the requested event page.\");\n  }\n  return body.items ?? [];\n}\n\nfunction meetingList({ events, timeZone }) {\n  const escape = (text) =>\n    String(text).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n  let text = \"<b>Your meetings today are:</b>\\n\";\n  for (const event of events) {\n    let time;\n    if (event.start?.date) time = \"All day\";\n    else {\n      const start = new Date(event.start?.dateTime);\n      if (!Number.isFinite(start.getTime()))\n        throw new Error(\"A calendar event has no valid start time\");\n      time = new Intl.DateTimeFormat(\"fa-IR\", {\n        hour: \"numeric\",\n        minute: \"numeric\",\n        timeZone: event.start.timeZone || timeZone,\n      }).format(start);\n    }\n    const emails = (event.attendees ?? [])\n      .map((attendee) => attendee?.email)\n      .filter((email) => typeof email === \"string\" && email.trim());\n    const guests = emails.length ? emails.join(\", \") : \"No guests\";\n    text +=\n      \"\\n• \" +\n      escape(event.summary || \"(Untitled event)\") +\n      \" | \" +\n      escape(time) +\n      \"\\n  Guests: \" +\n      escape(guests) +\n      \"\\n\";\n  }\n  if (text.length > 4096)\n    throw new Error(\"The meeting list exceeds Telegram’s 4096-character message limit\");\n  return { text, count: events.length };\n}\n\nconst { statusCode, body } = $input.first().json,\n  settings = $(\"Set calendar day and chat\").first().json;\nconst events = calendarEvents(statusCode, body);\nif (!events.length) return [];\nreturn [\n  { json: { ...meetingList({ events, timeZone: settings.timeZone }), chatId: settings.chatId } },\n];\n"
+      }
+    },
+    {
+      "id": "telegram-daily-meeting-list-send",
+      "name": "Send the Telegram list",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        180
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "telegram-daily-meeting-list-receipt",
+      "name": "Verify the Telegram receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function confirmedMessage(reply, chatId) {\n  const message = reply?.ok === true ? reply.result : reply;\n  const id = message?.messageId ?? message?.message_id;\n  const matches = chatId.startsWith(\"@\")\n    ? \"@\" + String(message?.chat?.username ?? \"\").toLowerCase() === chatId.toLowerCase()\n    : String(message?.chat?.id ?? \"\") === chatId;\n  if (!matches || !Number.isSafeInteger(id) || id <= 0) {\n    throw new Error(\n      \"Telegram did not confirm a message in the selected chat. Check it before rerunning.\",\n    );\n  }\n  return reply;\n}\n\nreturn [\n  {\n    json: confirmedMessage($input.first().json, $(\"Set calendar day and chat\").first().json.chatId),\n  },\n];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Every morning at 6": {
+      "main": [
+        [
+          {
+            "node": "Set calendar day and chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set calendar day and chat": {
+      "main": [
+        [
+          {
+            "node": "Read today’s meetings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read today’s meetings": {
+      "main": [
+        [
+          {
+            "node": "Format the meeting list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format the meeting list": {
+      "main": [
+        [
+          {
+            "node": "Send the Telegram list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send the Telegram list": {
+      "main": [
+        [
+          {
+            "node": "Verify the Telegram receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Tehran"
+  }
+}
