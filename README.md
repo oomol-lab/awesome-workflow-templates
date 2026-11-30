@@ -1010,6 +1010,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Serve a Static HTML Page](workflows/serve-a-static-html-page/) - Open a GET webhook URL to display a fixed HTML document in a browser.
 - [Validate Bearer Webhook Requests](workflows/validate-bearer-webhook-requests/) - Protect a POST webhook with a Bearer token and check that its JSON body contains the configured fields.
 - [Summarize GitHub Releases in Slack](workflows/summarize-github-release-feeds-in-slack/) - Read the first release in each configured GitHub Atom feed and post a categorized Chinese summary in Slack.
+- [Index Public API Documentation](workflows/index-public-api-documentation/) - Find one service’s public REST API documentation and index the relevant passages in Qdrant.
 
 ## Communication
 
