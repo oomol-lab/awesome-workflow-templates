@@ -1,0 +1,296 @@
+{
+  "name": "Compare Gemini and Claude PDF Extraction",
+  "nodes": [
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-start",
+      "name": "Run the comparison",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-settings",
+      "name": "Set the PDF and shared prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function pdfSettings({ fileId, prompt, geminiModel, claudeModel }) {\n  if (typeof fileId !== \"string\" || !/^[A-Za-z0-9_-]{8,128}$/.test(fileId))\n    throw Error(\"Enter the Google Drive file ID of an uploaded PDF.\");\n  if (typeof prompt !== \"string\" || !prompt.trim() || prompt.length > 12000)\n    throw Error(\"Enter one prompt of up to 12,000 characters.\");\n  if (\n    typeof geminiModel !== \"string\" ||\n    !/^gemini-[a-z0-9.-]{1,60}$/.test(geminiModel) ||\n    typeof claudeModel !== \"string\" ||\n    !/^claude-[a-z0-9.-]{1,60}$/.test(claudeModel)\n  )\n    throw Error(\"Choose a PDF-capable Gemini model and Claude model.\");\n  return { fileId, prompt, geminiModel, claudeModel };\n}\nreturn [\n  {\n    json: pdfSettings({\n      fileId: \"\",\n      prompt: \"Extract the VAT numbers for each country\",\n      geminiModel: \"gemini-3.6-flash\",\n      claudeModel: \"claude-sonnet-5-5\",\n    }),\n  },\n];\n"
+      },
+      "position": [
+        225,
+        0
+      ]
+    },
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-read",
+      "name": "Download the private Drive PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://www.googleapis.com/drive/v3/files/\"+$json.fileId+\"?alt=media\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "timeout": 90000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "pdf"
+            }
+          }
+        }
+      },
+      "position": [
+        450,
+        0
+      ]
+    },
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-bytes",
+      "name": "Validate and encode the same PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function pdfData(bytes, mime, maximumBytes = 600 * 1024) {\n  if (\n    ![\"application/pdf\", \"application/octet-stream\"].includes(\n      String(mime ?? \"\")\n        .split(\";\")[0]\n        .trim()\n        .toLowerCase(),\n    ) ||\n    bytes.length < 32 ||\n    bytes.length > maximumBytes ||\n    bytes.subarray(0, 5).toString(\"ascii\") !== \"%PDF-\" ||\n    !/%%EOF[\\r\\n \\t]*$/.test(bytes.subarray(-1024).toString(\"ascii\"))\n  ) {\n    throw Error(\"Google Drive did not return a complete PDF within the allowed size.\");\n  }\n  return bytes.toString(\"base64\");\n}\n\nconst input = $input.first();\nconst bytes = await helpers.getBinaryDataBuffer(0, \"pdf\");\nreturn [{ json: { data: pdfData(bytes, input.binary.pdf.mimeType, Infinity) } }];\n"
+      },
+      "position": [
+        675,
+        0
+      ]
+    },
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-gemini",
+      "name": "Extract with Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://generativelanguage.googleapis.com/v1beta/models/\"+$(\"Set the PDF and shared prompt\").first().json.geminiModel+\":generateContent\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (function geminiBody(data,prompt) {\n  return {contents:[{role:'user',parts:[{inline_data:{mime_type:'application/pdf',data}},{text:prompt}]}]};\n})($json.data,$(\"Set the PDF and shared prompt\").first().json.prompt) }}",
+        "options": {
+          "timeout": 90000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        900,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-claude",
+      "name": "Extract with Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (function claudeBody(data,prompt,model) {\n  return {model,max_tokens:1024,messages:[{role:'user',content:[\n    {type:'document',source:{type:'base64',media_type:'application/pdf',data}},{type:'text',text:prompt},\n  ]}]};\n})($json.data,$(\"Set the PDF and shared prompt\").first().json.prompt,$(\"Set the PDF and shared prompt\").first().json.claudeModel) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        1125,
+        235
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-gResult",
+      "name": "Label the Gemini result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function providerResult(provider, requestedModel, httpStatus, body) {\n  const result = { provider, requestedModel };\n  if (!Number.isInteger(httpStatus))\n    return { ...result, status: \"error\", reason: \"request_failed\" };\n  if (httpStatus < 200 || httpStatus >= 300)\n    return { ...result, status: \"error\", reason: \"http_error\", httpStatus };\n  const gemini = provider === \"Gemini\";\n  const blocks = gemini ? body?.candidates?.[0]?.content?.parts : body?.content;\n  const stop = gemini ? body?.candidates?.[0]?.finishReason : body?.stop_reason;\n  if (\n    !Array.isArray(blocks) ||\n    (gemini ? stop !== \"STOP\" : stop !== \"end_turn\" && stop !== \"stop_sequence\")\n  ) {\n    return { ...result, status: \"error\", reason: \"incomplete_response\" };\n  }\n  const text = blocks\n    .filter(\n      (part) => typeof part?.text === \"string\" && (gemini ? !part.thought : part.type === \"text\"),\n    )\n    .map((part) => part.text)\n    .join(\"\\n\");\n  if (!text.trim()) return { ...result, status: \"error\", reason: \"empty_response\" };\n  const model = gemini ? body.modelVersion : body.model;\n  const usage = gemini ? body.usageMetadata : body.usage;\n  return {\n    ...result,\n    status: \"ok\",\n    model: typeof model === \"string\" ? model : requestedModel,\n    text,\n    ...(usage && typeof usage === \"object\" && !Array.isArray(usage) ? { usage } : {}),\n  };\n}\nconst { statusCode, body } = $input.first().json,\n  config = $(\"Set the PDF and shared prompt\").first().json;\nreturn [\n  {\n    json: {\n      fileId: config.fileId,\n      gemini: providerResult(\"Gemini\", config.geminiModel, statusCode, body),\n    },\n  },\n];\n"
+      },
+      "position": [
+        1350,
+        0
+      ]
+    },
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-cResult",
+      "name": "Label the Claude result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function providerResult(provider, requestedModel, httpStatus, body) {\n  const result = { provider, requestedModel };\n  if (!Number.isInteger(httpStatus))\n    return { ...result, status: \"error\", reason: \"request_failed\" };\n  if (httpStatus < 200 || httpStatus >= 300)\n    return { ...result, status: \"error\", reason: \"http_error\", httpStatus };\n  const gemini = provider === \"Gemini\";\n  const blocks = gemini ? body?.candidates?.[0]?.content?.parts : body?.content;\n  const stop = gemini ? body?.candidates?.[0]?.finishReason : body?.stop_reason;\n  if (\n    !Array.isArray(blocks) ||\n    (gemini ? stop !== \"STOP\" : stop !== \"end_turn\" && stop !== \"stop_sequence\")\n  ) {\n    return { ...result, status: \"error\", reason: \"incomplete_response\" };\n  }\n  const text = blocks\n    .filter(\n      (part) => typeof part?.text === \"string\" && (gemini ? !part.thought : part.type === \"text\"),\n    )\n    .map((part) => part.text)\n    .join(\"\\n\");\n  if (!text.trim()) return { ...result, status: \"error\", reason: \"empty_response\" };\n  const model = gemini ? body.modelVersion : body.model;\n  const usage = gemini ? body.usageMetadata : body.usage;\n  return {\n    ...result,\n    status: \"ok\",\n    model: typeof model === \"string\" ? model : requestedModel,\n    text,\n    ...(usage && typeof usage === \"object\" && !Array.isArray(usage) ? { usage } : {}),\n  };\n}\nconst { statusCode, body } = $input.first().json,\n  config = $(\"Set the PDF and shared prompt\").first().json;\nreturn [{ json: { claude: providerResult(\"Claude\", config.claudeModel, statusCode, body) } }];\n"
+      },
+      "position": [
+        1575,
+        235
+      ]
+    },
+    {
+      "id": "compare-gemini-and-claude-pdf-extraction-merge",
+      "name": "Pair the two model results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "position": [
+        0,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Run the comparison": {
+      "main": [
+        [
+          {
+            "node": "Set the PDF and shared prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the PDF and shared prompt": {
+      "main": [
+        [
+          {
+            "node": "Download the private Drive PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download the private Drive PDF": {
+      "main": [
+        [
+          {
+            "node": "Validate and encode the same PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and encode the same PDF": {
+      "main": [
+        [
+          {
+            "node": "Extract with Gemini",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Extract with Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract with Gemini": {
+      "main": [
+        [
+          {
+            "node": "Label the Gemini result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract with Claude": {
+      "main": [
+        [
+          {
+            "node": "Label the Claude result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label the Gemini result": {
+      "main": [
+        [
+          {
+            "node": "Pair the two model results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label the Claude result": {
+      "main": [
+        [
+          {
+            "node": "Pair the two model results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
