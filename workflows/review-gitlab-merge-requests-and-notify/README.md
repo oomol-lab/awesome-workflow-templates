@@ -1,6 +1,6 @@
 # Review GitLab Merge Requests and Notify
 
-Review GitLab merge request changes and send the findings to the merge request and team.
+Review the changes for one GitLab merge request revision, post the findings, and notify approved recipients.
 
 <!-- template-actions:start -->
 [![View in Open Flow](../../assets/view-in-openflow.svg)](https://openflow.run/templates/review-gitlab-merge-requests-and-notify/) [![n8n JSON](../../assets/n8n-json.svg)](templates/review-gitlab-merge-requests-and-notify.n8n.json)
@@ -13,27 +13,39 @@ Review GitLab merge request changes and send the findings to the merge request a
 
 ## Setup
 
-Connect GitLab, an AI model and Gmail. Use one mode and restrict access to the relay webhook. Enable TLS verification on the registered GitLab webhook. Protect execution history, which may contain the GitLab webhook token, source code and report.
+1. In **Receive GitLab MR events**, select a GitLab.com connection and the project ID. The account must be able to manage that project’s webhooks. Use the same project’s GitLab connection for **Read merge request diff versions**, **Read the pinned diff**, and **Comment on the merge request**.
+2. In **Identify the merge request**, enter the same numeric project ID. In **Select approved recipients**, enter the team email list and, optionally, exact commit-author addresses the team has approved. A commit email is used only when it appears on that allowlist.
+3. Configure the OpenAI connection in **Review the diff defensively** and the Gmail connection in **Email the approved recipients**. Enable persistent State and publish. Use an OpenAI account approved to process the repository diffs.
 
 ## Behavior
 
-A merge request event fetches its changes. Empty changes produce no report. The AI report includes risks, recommendations, issues, a diff table and QA test cases. It is sent to the merge request and configured team, including the last commit author when supplied. Review the analysis before acting; the model does not execute tests. Source code is sent to the model. The changes and each Code input/output must fit 1 MiB. Open Flow checkpoints by project, merge request, commit and operation; repeated events for the same commit are not re-posted.
+Opened, reopened and updated merge requests are matched by project, request and commit to a specific GitLab diff version. The workflow checks the versions returned by GitLab. If the matching version is unavailable, processing stops. Empty or unavailable diffs produce no review.
 
-If a comment or email outcome is unknown, inspect GitLab or Gmail. In the corresponding Open Flow reserve node, enter the pending key and confirmed or absent, replay the event and clear both fields. Prevent overlapping runs for the same merge request.
+The review uses up to 80,000 characters of file diff data. The comment lists reviewed files and gives the risk, findings, recommendations and suggested QA checks. It labels partial coverage when GitLab hides file diffs, the available count is uncertain, or the template reaches its limit. The model does not execute source code or tests. Review its suggestions before acting. [GitLab diff versions](https://docs.gitlab.com/api/merge_requests/#retrieve-a-merge-request-diff-version)
+
+After GitLab confirms a comment on the matching request, Gmail sends the merge request link, commit, risk level and review scope to the approved team and any allowlisted commit author. Source diffs are not included in email.
+
+Comment and email have separate checkpoints for each commit. A completed operation is skipped. If an outcome is unknown, check GitLab or Gmail. In the applicable **Reserve** node, set the exact pending key as `recoveryKey` and set `recoveryAction` to `confirmed` if the write exists. If you have confirmed there was no write, set `recoveryAction` to `retry-absent` and assign a new alphanumeric `recoveryAttempt` label. Resend that event and clear the recovery fields. Each retry label authorizes one attempt for that key.
 
 <details>
 <summary>In n8n</summary>
 
-Import n8n and connect GitLab, an AI model and Gmail. Set the GitLab project and team recipients, then choose a Data Table with item_key and status text columns. For Open Flow, choose relay mode in n8n, set its deployed webhook URL, connect GitLab and Gmail, select an AI model, configure project-specific and global recipients in **Select recipients**, and enable persistent State. In n8n mark the pending Data Table row done only after confirmation, or delete it only after confirming no write.
+Attach a Header Auth credential named `X-Gitlab-Token` to **Receive GitLab MR events**. In GitLab.com, register the production webhook, set the same secret token, select **Merge request events**, and keep TLS verification enabled. This setup uses GitLab’s secret token field. [GitLab webhooks](https://docs.gitlab.com/user/project/integrations/webhooks/)
+
+In **Identify the merge request**, enter the selected numeric project ID. In **Select approved recipients**, enter the team and optional exact author allowlist. Attach the same GitLab Header Auth credential with `PRIVATE-TOKEN` to the two GitLab read nodes and the comment node. Attach OpenAI and Gmail credentials to their respective nodes.
+
+Create one Data Table with text columns `item_key` and `status`. Select it in all six comment and email checkpoint nodes. Run production executions one at a time. To reconcile a pending row, set it to `done` only after confirming the write, or remove it only after confirming no write. The same key format applies. n8n acknowledges the webhook before processing. Execution data retention is off by default.
 
 </details>
 
 <details>
 <summary>Inspiration &amp; credits</summary>
 
-Remove the duplicated trigger merge, configure recipients and checkpoint both writes.
+## Changes to the source
 
-Adapted from [CodeSnape GitLab merge request review](https://github.com/Zie619/n8n-workflows/blob/ae8cf6dc5b873cbb4f74587aa9180ed3a9f70682/workflows/Gitlab/1895_Gitlab_Code_Automation_Webhook.json) in [Zie619/n8n-workflows](https://github.com/Zie619/n8n-workflows). The source export does not identify a separate template author or license.
+Read a version tied to the exact commit, use verified project events, and send email after the confirmed comment. Review details stay in GitLab.
+
+Adapted from [CodeSnape GitLab merge request review](https://github.com/Zie619/n8n-workflows/blob/ae8cf6dc5b873cbb4f74587aa9180ed3a9f70682/workflows/Gitlab/1895_Gitlab_Code_Automation_Webhook.json) in [Zie619/n8n-workflows](https://github.com/Zie619/n8n-workflows). Attribution: Zie619 / n8n-workflows.
 
 The collection’s [MIT notice](https://github.com/Zie619/n8n-workflows/blob/94007c1445d9258a7da116646b79473e7c7c3282/LICENSE) is pinned at a later revision. This is the collection notice at that revision; it does not establish a separate original template author's license. Our changes are listed above; see [repository licensing](../../README.md#licensing).
 
