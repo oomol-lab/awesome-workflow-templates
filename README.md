@@ -175,6 +175,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Alert Slack When a New HubSpot Company Site Is Unavailable](workflows/alert-slack-when-a-new-hubspot-company-site-is-unavailable/) - Check the HTTPS domain on each new HubSpot company and notify one Slack channel if the check fails.
 - [Route ERPNext Website Inquiries](workflows/route-erpnext-website-inquiries/) - Read eligible website leads, match the inquiry to the company directory, and notify responsible staff in Outlook.
 - [Route Lemlist Replies to HubSpot](workflows/route-lemlist-replies-to-hubspot/) - Classify first Lemlist campaign replies and route them to a campaign opt-out, a HubSpot deal or task, or a Slack alert.
+- [Enrich LinkedIn Profiles in Google Sheets](workflows/enrich-linkedin-profiles-in-google-sheets/) - Fill in missing public LinkedIn profile and current company details on their original Google Sheets rows.
 
 ## Operations
 

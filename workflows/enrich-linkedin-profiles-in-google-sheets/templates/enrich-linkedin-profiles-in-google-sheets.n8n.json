@@ -1,0 +1,537 @@
+{
+  "name": "Enrich LinkedIn Profiles in Google Sheets",
+  "nodes": [
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-start",
+      "name": "Start profile enrichment",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-settings",
+      "name": "Set the spreadsheet, tab and batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function profileSheetSettings({ spreadsheetId, sheetName, startRow, maxProfiles }) {\n  if (\n    typeof spreadsheetId !== \"string\" ||\n    !/^[\\w-]{10,160}$/.test(spreadsheetId) ||\n    spreadsheetId.startsWith(\"YOUR_\") ||\n    typeof sheetName !== \"string\" ||\n    !sheetName.trim() ||\n    sheetName.length > 100 ||\n    /[\\x00-\\x1f\\x7f]/.test(sheetName)\n  ) {\n    throw Error(\"Set the spreadsheet ID and dedicated profile tab name.\");\n  }\n  const tab = \"'\" + sheetName.replaceAll(\"'\", \"''\") + \"'!\";\n  if (\n    !Number.isSafeInteger(startRow) ||\n    startRow < 2 ||\n    !Number.isSafeInteger(maxProfiles) ||\n    maxProfiles < 1 ||\n    maxProfiles > 20\n  ) {\n    throw Error(\"Choose a starting row of 2 or higher and a batch of 1–20 profiles.\");\n  }\n  return { spreadsheetId, sheetName, startRow, maxProfiles, tab, range: tab + \"A1:ZZ\" };\n}\n\nconst settings = {\n  spreadsheetId: \"YOUR_SPREADSHEET_ID\",\n  sheetName: \"Profiles\",\n  startRow: 2,\n  maxProfiles: 20,\n};\nreturn [{ json: profileSheetSettings(settings) }];\n"
+      },
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-read",
+      "name": "Read profile rows",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent($('Set the spreadsheet, tab and batch').first().json.spreadsheetId)+'/values/'+encodeURIComponent($('Set the spreadsheet, tab and batch').first().json.range)+'?majorDimension=ROWS&valueRenderOption=FORMULA' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-select",
+      "name": "Select rows with a missing About",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function profileSheetRows(response, config) {\n  const range = response?.range;\n  const bang = typeof range === \"string\" ? range.lastIndexOf(\"!\") : -1;\n  const tab = bang >= 0 ? range.slice(0, bang) : \"\";\n  const name = tab.startsWith(\"'\") ? tab.slice(1, -1).replaceAll(\"''\", \"'\") : tab;\n  if (\n    name !== config.sheetName ||\n    !/^A1(?::[A-Z]+(?:[1-9]\\d*)?)?$/.test(range.slice(bang + 1)) ||\n    !Array.isArray(response.values?.[0])\n  )\n    throw Error(\"Sheets did not return the configured tab from cell A1.\");\n  const headers = response.values[0];\n  if (\n    headers.some((key) => typeof key !== \"string\") ||\n    new Set(headers.filter(Boolean)).size !== headers.filter(Boolean).length ||\n    !headers.includes(\"linkedin_url\") ||\n    !headers.includes(\"about\") ||\n    !headers.includes(\"company\")\n  ) {\n    throw Error(\"Use unique column names, including linkedin_url, about and company.\");\n  }\n  return { headers, values: response.values };\n}\n\nfunction profileUrl(value) {\n  if (typeof value !== \"string\" || value.trim().length > 400) return null;\n  try {\n    const path = /^https:\\/\\/(?:www\\.)?linkedin\\.com\\/in\\/([^/?#]+)\\/?(?:[?#][^\\s]*)?$/i.exec(\n      value.trim(),\n    );\n    const id = path ? decodeURIComponent(path[1]) : \"\";\n    if (!/^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{0,200}$/u.test(id)) return null;\n    return { id: id.toLowerCase(), url: \"https://www.linkedin.com/in/\" + encodeURIComponent(id) };\n  } catch {\n    return null;\n  }\n}\n\nfunction profileCandidates(snapshot, config) {\n  const { values, headers } = snapshot;\n  const urlIndex = headers.indexOf(\"linkedin_url\"),\n    aboutIndex = headers.indexOf(\"about\");\n  return values\n    .slice(1)\n    .flatMap((cells, index) => {\n      if (index + 2 < config.startRow || String(cells[aboutIndex] ?? \"\").trim()) return [];\n      const identity = profileUrl(cells[urlIndex]);\n      return identity ? [{ ...identity, row: index + 2 }] : [];\n    })\n    .slice(0, config.maxProfiles);\n}\n\nconst config = $(\"Set the spreadsheet, tab and batch\").first().json,\n  snapshot = profileSheetRows($input.first().json.body, config);\nreturn [{ json: { snapshot, candidates: profileCandidates(snapshot, config) } }];\n"
+      },
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-Are there eligible profile rows?",
+      "name": "Are there eligible profile rows?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.candidates.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-Prepare the individual profile requests",
+      "name": "Prepare the individual profile requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function freshProfileEndpoint(url) {\n  return (\n    \"https://fresh-linkedin-profile-data.p.rapidapi.com/get-linkedin-profile?linkedin_url=\" +\n    encodeURIComponent(url)\n  );\n}\n\nreturn $input.first().json.candidates.map((candidate) => ({\n  json: { candidate, url: freshProfileEndpoint(candidate.url) },\n  pairedItem: { item: 0 },\n}));\n"
+      },
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-lookup",
+      "name": "Read the matching public profile",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "fresh-linkedin-profile-data.p.rapidapi.com"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 150
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        1440,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-profileCheck",
+      "name": "Match each response to its requested profile",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function profileOutputFields() {\n  return [\n    \"about\",\n    \"city\",\n    \"company\",\n    \"company_description\",\n    \"company_domain\",\n    \"company_employee_range\",\n    \"company_industry\",\n    \"company_linkedin_url\",\n    \"company_logo_url\",\n    \"company_website\",\n    \"company_year_founded\",\n    \"connection_count\",\n    \"country\",\n    \"current_company_join_month\",\n    \"current_company_join_year\",\n    \"current_job_duration\",\n    \"first_name\",\n    \"follower_count\",\n    \"full_name\",\n    \"headline\",\n    \"hq_city\",\n    \"hq_country\",\n    \"hq_region\",\n    \"job_title\",\n    \"languages\",\n    \"last_name\",\n    \"location\",\n    \"school\",\n    \"state\",\n  ];\n}\n\nfunction profileUrl(value) {\n  if (typeof value !== \"string\" || value.trim().length > 400) return null;\n  try {\n    const path = /^https:\\/\\/(?:www\\.)?linkedin\\.com\\/in\\/([^/?#]+)\\/?(?:[?#][^\\s]*)?$/i.exec(\n      value.trim(),\n    );\n    const id = path ? decodeURIComponent(path[1]) : \"\";\n    if (!/^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{0,200}$/u.test(id)) return null;\n    return { id: id.toLowerCase(), url: \"https://www.linkedin.com/in/\" + encodeURIComponent(id) };\n  } catch {\n    return null;\n  }\n}\n\nfunction freshProfileEndpoint(url) {\n  return (\n    \"https://fresh-linkedin-profile-data.p.rapidapi.com/get-linkedin-profile?linkedin_url=\" +\n    encodeURIComponent(url)\n  );\n}\n\nfunction projectFreshProfile(candidate, response) {\n  const data = response?.data;\n  if (!data || typeof data !== \"object\" || Array.isArray(data)) return null;\n  const ids = [];\n  if (typeof data.linkedin_url === \"string\" && data.linkedin_url.trim())\n    ids.push(profileUrl(data.linkedin_url)?.id);\n  if (typeof data.public_id === \"string\" && data.public_id.trim())\n    ids.push(data.public_id.trim().toLowerCase());\n  if (!ids.length || ids.some((id) => id !== candidate.id)) return null;\n  const fields = {};\n  for (const key of profileOutputFields()) {\n    const dataValue = data[key];\n    if (typeof dataValue === \"string\" && dataValue.trim()) fields[key] = dataValue.slice(0, 3000);\n    else if (typeof dataValue === \"number\" && Number.isFinite(dataValue)) fields[key] = dataValue;\n  }\n  return Object.keys(fields).length ? { ...candidate, fields } : null;\n}\n\nconst profiles = $input.all().flatMap(({ json }, index) => {\n  if (json.statusCode !== 200) return [];\n  const { candidate } = $(\"Prepare the individual profile requests\").itemMatching(index).json;\n  const profile = projectFreshProfile(candidate, json.body);\n  return profile ? [profile] : [];\n});\nreturn [{ json: { profiles } }];\n"
+      },
+      "position": [
+        0,
+        260
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-found",
+      "name": "Did any profiles match?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.profiles.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        240,
+        260
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-recheck",
+      "name": "Recheck the same profile tab",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent($('Set the spreadsheet, tab and batch').first().json.spreadsheetId)+'/values/'+encodeURIComponent($('Set the spreadsheet, tab and batch').first().json.range)+'?majorDimension=ROWS&valueRenderOption=FORMULA' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        480,
+        260
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-plan",
+      "name": "Plan writes to unchanged cells",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function profileSheetRows(response, config) {\n  const range = response?.range;\n  const bang = typeof range === \"string\" ? range.lastIndexOf(\"!\") : -1;\n  const tab = bang >= 0 ? range.slice(0, bang) : \"\";\n  const name = tab.startsWith(\"'\") ? tab.slice(1, -1).replaceAll(\"''\", \"'\") : tab;\n  if (\n    name !== config.sheetName ||\n    !/^A1(?::[A-Z]+(?:[1-9]\\d*)?)?$/.test(range.slice(bang + 1)) ||\n    !Array.isArray(response.values?.[0])\n  )\n    throw Error(\"Sheets did not return the configured tab from cell A1.\");\n  const headers = response.values[0];\n  if (\n    headers.some((key) => typeof key !== \"string\") ||\n    new Set(headers.filter(Boolean)).size !== headers.filter(Boolean).length ||\n    !headers.includes(\"linkedin_url\") ||\n    !headers.includes(\"about\") ||\n    !headers.includes(\"company\")\n  ) {\n    throw Error(\"Use unique column names, including linkedin_url, about and company.\");\n  }\n  return { headers, values: response.values };\n}\n\nfunction profileUrl(value) {\n  if (typeof value !== \"string\" || value.trim().length > 400) return null;\n  try {\n    const path = /^https:\\/\\/(?:www\\.)?linkedin\\.com\\/in\\/([^/?#]+)\\/?(?:[?#][^\\s]*)?$/i.exec(\n      value.trim(),\n    );\n    const id = path ? decodeURIComponent(path[1]) : \"\";\n    if (!/^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{0,200}$/u.test(id)) return null;\n    return { id: id.toLowerCase(), url: \"https://www.linkedin.com/in/\" + encodeURIComponent(id) };\n  } catch {\n    return null;\n  }\n}\n\nfunction profileColumnName(number) {\n  let result = \"\";\n  for (let n = number; n > 0; n = Math.floor((n - 1) / 26))\n    result = String.fromCharCode(65 + ((n - 1) % 26)) + result;\n  return result;\n}\n\nfunction planProfileSheetWrites(snapshot, current, profiles, config) {\n  const { headers, values } = snapshot;\n  if (JSON.stringify(headers) !== JSON.stringify(current.headers))\n    throw Error(\"The profile tab columns changed during the run.\");\n  const data = [],\n    rows = new Set(),\n    urlIndex = headers.indexOf(\"linkedin_url\"),\n    aboutIndex = headers.indexOf(\"about\");\n  for (const candidate of profiles) {\n    const before = values[candidate.row - 1],\n      now = current.values[candidate.row - 1];\n    if (\n      !before ||\n      !now ||\n      profileUrl(now[urlIndex])?.id !== candidate.id ||\n      String(now[aboutIndex] ?? \"\").trim()\n    )\n      continue;\n    for (const [column, field] of headers.entries()) {\n      const next = Object.hasOwn(candidate.fields, field) ? candidate.fields[field] : undefined;\n      if (\n        next === undefined ||\n        (before[column] ?? \"\") !== (now[column] ?? \"\") ||\n        next === now[column]\n      )\n        continue;\n      const col = profileColumnName(column + 1),\n        cell = col + candidate.row;\n      data.push({ range: config.tab + cell, majorDimension: \"ROWS\", values: [[next]] });\n      rows.add(candidate.row);\n    }\n  }\n  return { data, rows: [...rows] };\n}\n\nconst config = $(\"Set the spreadsheet, tab and batch\").first().json,\n  snapshot = $(\"Select rows with a missing About\").first().json.snapshot,\n  profiles = $(\"Match each response to its requested profile\").first().json.profiles;\nconst current = profileSheetRows($input.first().json.body, config);\nreturn [{ json: planProfileSheetWrites(snapshot, current, profiles, config) }];\n"
+      },
+      "position": [
+        720,
+        260
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-changes",
+      "name": "Are there profile cells to write?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.data.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        960,
+        260
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-write",
+      "name": "Update the original profile cells",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent($('Set the spreadsheet, tab and batch').first().json.spreadsheetId)+'/values:batchUpdate' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {data:$json.data,valueInputOption:'RAW'} }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        1200,
+        260
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-confirm",
+      "name": "Confirm updated profile cells",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function confirmProfileSheetWrites(receipt, plan, config) {\n  const location = (range) => {\n    const bang = typeof range === \"string\" ? range.lastIndexOf(\"!\") : -1;\n    if (bang < 0) return \"\";\n    const raw = range.slice(0, bang),\n      tab = raw.startsWith(\"'\") ? raw.slice(1, -1).replaceAll(\"''\", \"'\") : raw;\n    const [a, b = a] = range.slice(bang + 1).split(\":\");\n    return tab + \"!\" + a + \":\" + b;\n  };\n  if (\n    receipt?.spreadsheetId !== config.spreadsheetId ||\n    receipt.totalUpdatedCells !== plan.data.length ||\n    !Array.isArray(receipt.responses) ||\n    receipt.responses.length !== plan.data.length ||\n    receipt.responses.some(\n      (x, index) =>\n        x.updatedCells !== 1 || location(x.updatedRange) !== location(plan.data[index].range),\n    )\n  ) {\n    throw Error(\"Sheets did not confirm the profile cells. Inspect the tab before rerunning.\");\n  }\n  return { updatedRows: plan.rows.length, updatedCells: plan.data.length };\n}\n\nconst config = $(\"Set the spreadsheet, tab and batch\").first().json,\n  plan = $(\"Plan writes to unchanged cells\").first().json,\n  attempted = $(\"Select rows with a missing About\").first().json.candidates.length;\nreturn [\n  { json: { attempted, ...confirmProfileSheetWrites($input.first().json.body, plan, config) } },\n];\n"
+      },
+      "position": [
+        1440,
+        260
+      ]
+    },
+    {
+      "id": "enrich-linkedin-profiles-in-google-sheets-empty",
+      "name": "No profile cells updated",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [\n  {\n    json: {\n      attempted: $(\"Select rows with a missing About\").first().json.candidates.length,\n      updatedRows: 0,\n      updatedCells: 0,\n    },\n  },\n];\n"
+      },
+      "position": [
+        0,
+        520
+      ]
+    }
+  ],
+  "connections": {
+    "Start profile enrichment": {
+      "main": [
+        [
+          {
+            "node": "Set the spreadsheet, tab and batch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Set the spreadsheet, tab and batch": {
+      "main": [
+        [
+          {
+            "node": "Read profile rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Read profile rows": {
+      "main": [
+        [
+          {
+            "node": "Select rows with a missing About",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Select rows with a missing About": {
+      "main": [
+        [
+          {
+            "node": "Are there eligible profile rows?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Are there eligible profile rows?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the individual profile requests",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No profile cells updated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the individual profile requests": {
+      "main": [
+        [
+          {
+            "node": "Read the matching public profile",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Read the matching public profile": {
+      "main": [
+        [
+          {
+            "node": "Match each response to its requested profile",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Match each response to its requested profile": {
+      "main": [
+        [
+          {
+            "node": "Did any profiles match?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Did any profiles match?": {
+      "main": [
+        [
+          {
+            "node": "Recheck the same profile tab",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No profile cells updated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck the same profile tab": {
+      "main": [
+        [
+          {
+            "node": "Plan writes to unchanged cells",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Plan writes to unchanged cells": {
+      "main": [
+        [
+          {
+            "node": "Are there profile cells to write?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Are there profile cells to write?": {
+      "main": [
+        [
+          {
+            "node": "Update the original profile cells",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No profile cells updated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update the original profile cells": {
+      "main": [
+        [
+          {
+            "node": "Confirm updated profile cells",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}
