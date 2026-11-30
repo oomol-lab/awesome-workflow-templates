@@ -1,0 +1,184 @@
+{
+  "kind": "open-flow-workflow",
+  "version": 1,
+  "name": "Sync Changed Mailchimp Members to HubSpot",
+  "content": {
+    "modelVersion": 16,
+    "document": {
+      "bindings": {},
+      "graph": {
+        "nodes": {
+          "n_a3c53c216741f15e": {
+            "name": "Daily at 07:00",
+            "kind": "cron",
+            "cronTimes": [
+              {
+                "type": "cron",
+                "expression": "0 7 * * *",
+                "timezone": "UTC"
+              }
+            ]
+          },
+          "n_1e5425a5a3f1674d": {
+            "inputs": {
+              "scheduledAt": {
+                "kind": "sources",
+                "sources": [
+                  {
+                    "kind": "node",
+                    "nodeId": "n_a3c53c216741f15e",
+                    "output": "scheduledAt"
+                  }
+                ]
+              },
+              "mailchimpKey": {
+                "kind": "unset"
+              },
+              "hubspotToken": {
+                "kind": "unset"
+              },
+              "dataCenter": {
+                "kind": "value",
+                "value": "YOUR_MAILCHIMP_DATA_CENTER"
+              },
+              "audience": {
+                "kind": "value",
+                "value": "YOUR_MAILCHIMP_AUDIENCE_ID"
+              },
+              "pageSize": {
+                "kind": "value",
+                "value": 500
+              }
+            },
+            "name": "Sync the chosen audience",
+            "timeoutMs": 300000,
+            "retry": {
+              "maxRetries": 0,
+              "intervalMs": 1000
+            },
+            "kind": "task",
+            "task": {
+              "inputs": [
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "scheduledAt"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "mailchimpKey"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "hubspotToken"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "dataCenter"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "string"
+                  },
+                  "nullable": false,
+                  "handle": "audience"
+                },
+                {
+                  "jsonSchema": {
+                    "type": "integer"
+                  },
+                  "nullable": false,
+                  "handle": "pageSize"
+                }
+              ],
+              "outputs": [
+                {
+                  "jsonSchema": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "nullable": false,
+                  "handle": "summary"
+                }
+              ],
+              "name": "Sync the chosen audience",
+              "moduleId": "n_c302c190e22b1a10",
+              "capabilities": [
+                {
+                  "kind": "http",
+                  "hosts": [
+                    "*.api.mailchimp.com",
+                    "api.hubapi.com"
+                  ]
+                }
+              ]
+            }
+          },
+          "n_d554ddaf373dffc3": {
+            "name": "Return the sync summary",
+            "kind": "outputs",
+            "outputDefs": [
+              {
+                "jsonSchema": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "nullable": false,
+                "handle": "summary"
+              }
+            ],
+            "outputMappings": {
+              "summary": {
+                "kind": "sources",
+                "sources": [
+                  {
+                    "kind": "node",
+                    "nodeId": "n_1e5425a5a3f1674d",
+                    "output": "summary"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "edges": [
+          {
+            "source": "n_a3c53c216741f15e",
+            "target": "n_1e5425a5a3f1674d"
+          },
+          {
+            "source": "n_1e5425a5a3f1674d",
+            "target": "n_d554ddaf373dffc3"
+          }
+        ]
+      }
+    },
+    "modules": {
+      "n_c302c190e22b1a10": {
+        "name": "Sync the chosen audience",
+        "imports": [],
+        "source": "function syncScope(dataCenter, audience) {\n  if (\n    typeof dataCenter !== \"string\" ||\n    !/^[a-z0-9]{2,20}$/.test(dataCenter) ||\n    typeof audience !== \"string\" ||\n    !/^[a-z0-9]{5,40}$/i.test(audience)\n  ) {\n    throw new Error(\"Configure the Mailchimp data center and audience ID.\");\n  }\n  return \"mailchimp:\" + dataCenter + \":\" + audience;\n}\n\nfunction syncWindow(scheduledAt, previous, dataCenter, audience, pageSize) {\n  const key = syncScope(dataCenter, audience);\n  const endMs = Math.floor(Date.parse(scheduledAt) / 1000) * 1000;\n  const startMs = previous === undefined || previous === null ? null : Date.parse(previous);\n  if (\n    !Number.isFinite(endMs) ||\n    (startMs !== null && !Number.isFinite(startMs)) ||\n    !Number.isInteger(pageSize) ||\n    pageSize < 1 ||\n    pageSize > 500\n  )\n    throw new Error(\"Invalid schedule or saved Mailchimp watermark.\");\n  const end = new Date(endMs).toISOString();\n  if (startMs === null) return { key, end, phase: \"baseline\" };\n  if (startMs >= endMs) return { key, end: previous, phase: \"current\" };\n  return {\n    key,\n    startMs,\n    endMs,\n    end,\n    phase: \"scan\",\n    dataCenter,\n    audience,\n    pageSize,\n    offset: 0,\n    total: null,\n    pages: 0,\n    seen: [],\n    contacts: [],\n  };\n}\n\nfunction changedMembersUrl(batch) {\n  const search = {\n    count: batch.pageSize,\n    offset: batch.offset,\n    sort_field: \"last_changed\",\n    sort_dir: \"ASC\",\n    since_last_changed: new Date(batch.startMs - 1000).toISOString(),\n    before_last_changed: batch.end,\n    fields:\n      \"list_id,total_items,members.id,members.email_address,members.last_changed,members.merge_fields\",\n  };\n  return (\n    \"https://\" +\n    batch.dataCenter +\n    \".api.mailchimp.com/3.0/lists/\" +\n    batch.audience +\n    \"/members?\" +\n    Object.entries(search)\n      .map(([key, value]) => key + \"=\" + encodeURIComponent(value))\n      .join(\"&\")\n  );\n}\n\nfunction mailchimpPage(batch, status, page) {\n  const members = page?.members,\n    total = page?.total_items;\n  if (\n    status !== 200 ||\n    page?.list_id !== batch.audience ||\n    !Array.isArray(members) ||\n    !Number.isSafeInteger(total) ||\n    total < 0 ||\n    (batch.total !== null && batch.total !== total) ||\n    members.length !== Math.min(batch.pageSize, total - batch.offset)\n  ) {\n    throw new Error(\"Mailchimp did not return a complete page for the configured audience.\");\n  }\n  const seen = new Set(batch.seen),\n    contacts = [...batch.contacts];\n  for (const member of members) {\n    const changed = Date.parse(member?.last_changed);\n    if (\n      typeof member?.id !== \"string\" ||\n      !member.id ||\n      seen.has(member.id) ||\n      !Number.isFinite(changed)\n    ) {\n      throw new Error(\"Mailchimp pagination repeated or invalidated a member.\");\n    }\n    seen.add(member.id);\n    if (changed < batch.startMs || changed >= batch.endMs) continue;\n    const email =\n      typeof member.email_address === \"string\" ? member.email_address.trim().toLowerCase() : \"\";\n    if (!/^[^\\s@]{1,64}@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {\n      throw new Error(\"A changed Mailchimp member has no valid email.\");\n    }\n    const properties = {};\n    for (const [tag, name] of [\n      [\"FNAME\", \"firstname\"],\n      [\"LNAME\", \"lastname\"],\n    ]) {\n      const candidate = member.merge_fields?.[tag];\n      if (typeof candidate === \"string\" && candidate.trim()) properties[name] = candidate.trim();\n    }\n    contacts.push({ email, properties });\n  }\n  const offset = batch.offset + members.length,\n    pages = batch.pages + 1;\n  const more = offset < total;\n  if (more && pages >= 100)\n    throw new Error(\"Mailchimp pagination reached its limit. No watermark was saved.\");\n  if (!more && new Set(contacts.map((member) => member.email)).size !== contacts.length) {\n    throw new Error(\"Mailchimp returned more than one changed member for the same email.\");\n  }\n  return { ...batch, total, offset, pages, more, seen: [...seen], contacts };\n}\n\nfunction hubspotContactUrl(email) {\n  return (\n    \"https://api.hubapi.com/crm/objects/2026-09/contacts/\" +\n    encodeURIComponent(email) +\n    \"?idProperty=email\"\n  );\n}\n\nfunction syncContactRequest(contact, status, body) {\n  if (\n    status === 404 &&\n    body?.status === \"error\" &&\n    (!body.category || body.category === \"OBJECT_NOT_FOUND\")\n  ) {\n    return {\n      url: \"https://api.hubapi.com/crm/objects/2026-09/contacts\",\n      method: \"POST\",\n      email: contact.email,\n      properties: { email: contact.email, ...contact.properties },\n    };\n  }\n  if (\n    status !== 200 ||\n    typeof body?.id !== \"string\" ||\n    !/^\\d+$/.test(body.id) ||\n    body.archived === true ||\n    typeof body?.properties?.email !== \"string\" ||\n    body.properties.email.trim().toLowerCase() !== contact.email\n  ) {\n    throw new Error(\"HubSpot did not confirm a contact with the requested primary email.\");\n  }\n  const properties = Object.fromEntries(\n    Object.entries(contact.properties).filter(([key, value]) => body.properties[key] !== value),\n  );\n  return Object.keys(properties).length\n    ? {\n        url: hubspotContactUrl(contact.email),\n        method: \"PATCH\",\n        id: body.id,\n        email: contact.email,\n        properties,\n      }\n    : null;\n}\n\nfunction confirmContact(plan, status, body) {\n  const expected = plan.method === \"POST\" ? 201 : 200;\n  if (\n    status !== expected ||\n    typeof body?.id !== \"string\" ||\n    !/^\\d+$/.test(body.id) ||\n    (plan.id && body.id !== plan.id) ||\n    typeof body?.properties?.email !== \"string\" ||\n    body.properties.email.trim().toLowerCase() !== plan.email ||\n    Object.entries(plan.properties).some(\n      ([key, value]) => key !== \"email\" && body.properties[key] !== value,\n    )\n  ) {\n    throw new Error(\"HubSpot did not confirm the contact write. The previous watermark remains.\");\n  }\n}\n\nexport default async (\n  { scheduledAt, mailchimpKey, hubspotToken, dataCenter, audience, pageSize },\n  context,\n) => {\n  const key = syncScope(dataCenter, audience),\n    lock = key + \":active\";\n  if (!mailchimpKey?.trim() || !hubspotToken?.trim())\n    throw new Error(\"Configure the Mailchimp and HubSpot credentials.\");\n  if (!(await context.state.insert(lock, { scheduledAt })))\n    throw new Error(\"Another run owns this audience sync.\");\n  try {\n    let batch = syncWindow(\n      scheduledAt,\n      await context.state.get(key),\n      dataCenter,\n      audience,\n      pageSize,\n    );\n    if (batch.phase === \"baseline\") await context.state.set(batch.key, batch.end);\n    if (batch.phase !== \"scan\")\n      return { summary: { phase: batch.phase, watermark: batch.end, members: 0 } };\n    async function request(url, token, method = \"GET\", body) {\n      const headers = {\n        authorization: \"Bearer \" + token,\n        accept: \"application/json\",\n        ...(body ? { \"content-type\": \"application/json\" } : {}),\n      };\n      const response = await context.fetch(url, {\n        method,\n        headers,\n        redirect: \"manual\",\n        ...(body ? { body: JSON.stringify(body) } : {}),\n      });\n      return { status: response.status, body: await response.json() };\n    }\n    do {\n      const page = await request(changedMembersUrl(batch), mailchimpKey);\n      batch = mailchimpPage(batch, page.status, page.body);\n    } while (batch.more);\n    for (const contact of batch.contacts) {\n      const existing = await request(\n        hubspotContactUrl(contact.email) + \"&properties=email,firstname,lastname\",\n        hubspotToken,\n      );\n      const requestPlan = syncContactRequest(contact, existing.status, existing.body);\n      if (!requestPlan) continue;\n      const result = await request(requestPlan.url, hubspotToken, requestPlan.method, {\n        properties: requestPlan.properties,\n      });\n      confirmContact(requestPlan, result.status, result.body);\n    }\n    await context.state.set(batch.key, batch.end);\n    return { summary: { phase: \"complete\", watermark: batch.end, members: batch.contacts.length } };\n  } finally {\n    await context.state.delete(lock);\n  }\n};\n"
+      }
+    },
+    "features": []
+  },
+  "presentation": {
+    "designer": {
+      "version": 1,
+      "flow": {
+        "direction": "vertical"
+      }
+    }
+  }
+}

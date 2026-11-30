@@ -1,0 +1,579 @@
+{
+  "name": "Sync Changed Mailchimp Members to HubSpot",
+  "nodes": [
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-schedule",
+      "name": "Daily at 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 7,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-window",
+      "name": "Set audience and sync window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function syncScope(dataCenter, audience) {\n  if (\n    typeof dataCenter !== \"string\" ||\n    !/^[a-z0-9]{2,20}$/.test(dataCenter) ||\n    typeof audience !== \"string\" ||\n    !/^[a-z0-9]{5,40}$/i.test(audience)\n  ) {\n    throw new Error(\"Configure the Mailchimp data center and audience ID.\");\n  }\n  return \"mailchimp:\" + dataCenter + \":\" + audience;\n}\n\nfunction syncWindow(scheduledAt, previous, dataCenter, audience, pageSize) {\n  const key = syncScope(dataCenter, audience);\n  const endMs = Math.floor(Date.parse(scheduledAt) / 1000) * 1000;\n  const startMs = previous === undefined || previous === null ? null : Date.parse(previous);\n  if (\n    !Number.isFinite(endMs) ||\n    (startMs !== null && !Number.isFinite(startMs)) ||\n    !Number.isInteger(pageSize) ||\n    pageSize < 1 ||\n    pageSize > 500\n  )\n    throw new Error(\"Invalid schedule or saved Mailchimp watermark.\");\n  const end = new Date(endMs).toISOString();\n  if (startMs === null) return { key, end, phase: \"baseline\" };\n  if (startMs >= endMs) return { key, end: previous, phase: \"current\" };\n  return {\n    key,\n    startMs,\n    endMs,\n    end,\n    phase: \"scan\",\n    dataCenter,\n    audience,\n    pageSize,\n    offset: 0,\n    total: null,\n    pages: 0,\n    seen: [],\n    contacts: [],\n  };\n}\n\nconst config = {\n  dataCenter: \"YOUR_MAILCHIMP_DATA_CENTER\",\n  audience: \"YOUR_MAILCHIMP_AUDIENCE_ID\",\n  pageSize: 500,\n};\nconst key = syncScope(config.dataCenter, config.audience);\nconst previous = $getWorkflowStaticData(\"global\")[key];\nreturn {\n  json: syncWindow($json.timestamp, previous, config.dataCenter, config.audience, config.pageSize),\n};\n"
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-ready",
+      "name": "Is there a window to sync?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        400,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sync-changed-mailchimp-members-to-hubspot-ready",
+              "leftValue": "={{ $json.phase===\"scan\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-request",
+      "name": "Prepare the Mailchimp page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function changedMembersUrl(batch) {\n  const search = {\n    count: batch.pageSize,\n    offset: batch.offset,\n    sort_field: \"last_changed\",\n    sort_dir: \"ASC\",\n    since_last_changed: new Date(batch.startMs - 1000).toISOString(),\n    before_last_changed: batch.end,\n    fields:\n      \"list_id,total_items,members.id,members.email_address,members.last_changed,members.merge_fields\",\n  };\n  return (\n    \"https://\" +\n    batch.dataCenter +\n    \".api.mailchimp.com/3.0/lists/\" +\n    batch.audience +\n    \"/members?\" +\n    Object.entries(search)\n      .map(([key, value]) => key + \"=\" + encodeURIComponent(value))\n      .join(\"&\")\n  );\n}\nreturn { json: { batch: $json, url: changedMembersUrl($json) } };\n"
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-read",
+      "name": "Read changed Mailchimp members",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        800,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-gather",
+      "name": "Check and collect the page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function mailchimpPage(batch, status, page) {\n  const members = page?.members,\n    total = page?.total_items;\n  if (\n    status !== 200 ||\n    page?.list_id !== batch.audience ||\n    !Array.isArray(members) ||\n    !Number.isSafeInteger(total) ||\n    total < 0 ||\n    (batch.total !== null && batch.total !== total) ||\n    members.length !== Math.min(batch.pageSize, total - batch.offset)\n  ) {\n    throw new Error(\"Mailchimp did not return a complete page for the configured audience.\");\n  }\n  const seen = new Set(batch.seen),\n    contacts = [...batch.contacts];\n  for (const member of members) {\n    const changed = Date.parse(member?.last_changed);\n    if (\n      typeof member?.id !== \"string\" ||\n      !member.id ||\n      seen.has(member.id) ||\n      !Number.isFinite(changed)\n    ) {\n      throw new Error(\"Mailchimp pagination repeated or invalidated a member.\");\n    }\n    seen.add(member.id);\n    if (changed < batch.startMs || changed >= batch.endMs) continue;\n    const email =\n      typeof member.email_address === \"string\" ? member.email_address.trim().toLowerCase() : \"\";\n    if (!/^[^\\s@]{1,64}@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {\n      throw new Error(\"A changed Mailchimp member has no valid email.\");\n    }\n    const properties = {};\n    for (const [tag, name] of [\n      [\"FNAME\", \"firstname\"],\n      [\"LNAME\", \"lastname\"],\n    ]) {\n      const candidate = member.merge_fields?.[tag];\n      if (typeof candidate === \"string\" && candidate.trim()) properties[name] = candidate.trim();\n    }\n    contacts.push({ email, properties });\n  }\n  const offset = batch.offset + members.length,\n    pages = batch.pages + 1;\n  const more = offset < total;\n  if (more && pages >= 100)\n    throw new Error(\"Mailchimp pagination reached its limit. No watermark was saved.\");\n  if (!more && new Set(contacts.map((member) => member.email)).size !== contacts.length) {\n    throw new Error(\"Mailchimp returned more than one changed member for the same email.\");\n  }\n  return { ...batch, total, offset, pages, more, seen: [...seen], contacts };\n}\nreturn {\n  json: mailchimpPage(\n    $(\"Prepare the Mailchimp page\").item.json.batch,\n    $json.statusCode,\n    $json.body,\n  ),\n};\n"
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-more",
+      "name": "Are more pages required?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sync-changed-mailchimp-members-to-hubspot-more",
+              "leftValue": "={{ $json.more===true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-has",
+      "name": "Are there changed contacts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sync-changed-mailchimp-members-to-hubspot-has",
+              "leftValue": "={{ $json.contacts.length>0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-contacts",
+      "name": "Prepare the changed contacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        340
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function hubspotContactUrl(email) {\n  return (\n    \"https://api.hubapi.com/crm/objects/2026-09/contacts/\" +\n    encodeURIComponent(email) +\n    \"?idProperty=email\"\n  );\n}\nreturn $input.first().json.contacts.map((contact) => ({\n  json: { contact, url: hubspotContactUrl(contact.email) + \"&properties=email,firstname,lastname\" },\n  pairedItem: { item: 0 },\n}));\n"
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-loop",
+      "name": "Process one member at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        400,
+        340
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-lookup",
+      "name": "Find the HubSpot contact by email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        600,
+        340
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-plan",
+      "name": "Decide whether to write names",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        340
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function hubspotContactUrl(email) {\n  return (\n    \"https://api.hubapi.com/crm/objects/2026-09/contacts/\" +\n    encodeURIComponent(email) +\n    \"?idProperty=email\"\n  );\n}\n\nfunction syncContactRequest(contact, status, body) {\n  if (\n    status === 404 &&\n    body?.status === \"error\" &&\n    (!body.category || body.category === \"OBJECT_NOT_FOUND\")\n  ) {\n    return {\n      url: \"https://api.hubapi.com/crm/objects/2026-09/contacts\",\n      method: \"POST\",\n      email: contact.email,\n      properties: { email: contact.email, ...contact.properties },\n    };\n  }\n  if (\n    status !== 200 ||\n    typeof body?.id !== \"string\" ||\n    !/^\\d+$/.test(body.id) ||\n    body.archived === true ||\n    typeof body?.properties?.email !== \"string\" ||\n    body.properties.email.trim().toLowerCase() !== contact.email\n  ) {\n    throw new Error(\"HubSpot did not confirm a contact with the requested primary email.\");\n  }\n  const properties = Object.fromEntries(\n    Object.entries(contact.properties).filter(([key, value]) => body.properties[key] !== value),\n  );\n  return Object.keys(properties).length\n    ? {\n        url: hubspotContactUrl(contact.email),\n        method: \"PATCH\",\n        id: body.id,\n        email: contact.email,\n        properties,\n      }\n    : null;\n}\n\nconst contact = $(\"Process one member at a time\").item.json.contact;\nreturn { json: { request: syncContactRequest(contact, $json.statusCode, $json.body) } };\n"
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-writeGate",
+      "name": "Is a contact write needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1000,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sync-changed-mailchimp-members-to-hubspot-writeGate",
+              "leftValue": "={{ $json.request!==null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-write",
+      "name": "Create or update the HubSpot contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        340
+      ],
+      "parameters": {
+        "method": "={{ $json.request.method }}",
+        "url": "={{ $json.request.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ ({properties:$json.request.properties}) }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-receipt",
+      "name": "Verify the HubSpot receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        500
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function confirmContact(plan, status, body) {\n  const expected = plan.method === \"POST\" ? 201 : 200;\n  if (\n    status !== expected ||\n    typeof body?.id !== \"string\" ||\n    !/^\\d+$/.test(body.id) ||\n    (plan.id && body.id !== plan.id) ||\n    typeof body?.properties?.email !== \"string\" ||\n    body.properties.email.trim().toLowerCase() !== plan.email ||\n    Object.entries(plan.properties).some(\n      ([key, value]) => key !== \"email\" && body.properties[key] !== value,\n    )\n  ) {\n    throw new Error(\"HubSpot did not confirm the contact write. The previous watermark remains.\");\n  }\n}\n\nconfirmContact($(\"Is a contact write needed?\").item.json.request, $json.statusCode, $json.body);\nreturn { json: { verified: true } };\n"
+      }
+    },
+    {
+      "id": "sync-changed-mailchimp-members-to-hubspot-commit",
+      "name": "Save the completed watermark",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        500
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const window = $(\"Set audience and sync window\").first().json;\nif (window.phase !== \"current\") $getWorkflowStaticData(\"global\")[window.key] = window.end;\nconst members =\n  window.phase === \"scan\" ? $(\"Check and collect the page\").last().json.contacts.length : 0;\nreturn [\n  {\n    json: {\n      phase: window.phase === \"scan\" ? \"complete\" : window.phase,\n      watermark: window.end,\n      members,\n    },\n  },\n];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Daily at 07:00": {
+      "main": [
+        [
+          {
+            "node": "Set audience and sync window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set audience and sync window": {
+      "main": [
+        [
+          {
+            "node": "Is there a window to sync?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is there a window to sync?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the Mailchimp page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save the completed watermark",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the Mailchimp page": {
+      "main": [
+        [
+          {
+            "node": "Read changed Mailchimp members",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read changed Mailchimp members": {
+      "main": [
+        [
+          {
+            "node": "Check and collect the page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check and collect the page": {
+      "main": [
+        [
+          {
+            "node": "Are more pages required?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are more pages required?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the Mailchimp page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Are there changed contacts?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are there changed contacts?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the changed contacts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save the completed watermark",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the changed contacts": {
+      "main": [
+        [
+          {
+            "node": "Process one member at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process one member at a time": {
+      "main": [
+        [
+          {
+            "node": "Save the completed watermark",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find the HubSpot contact by email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the HubSpot contact by email": {
+      "main": [
+        [
+          {
+            "node": "Decide whether to write names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide whether to write names": {
+      "main": [
+        [
+          {
+            "node": "Is a contact write needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is a contact write needed?": {
+      "main": [
+        [
+          {
+            "node": "Create or update the HubSpot contact",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Process one member at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create or update the HubSpot contact": {
+      "main": [
+        [
+          {
+            "node": "Verify the HubSpot receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the HubSpot receipt": {
+      "main": [
+        [
+          {
+            "node": "Process one member at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false
+  }
+}
