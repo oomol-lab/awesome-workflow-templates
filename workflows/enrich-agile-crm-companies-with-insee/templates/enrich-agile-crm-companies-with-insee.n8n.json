@@ -1,0 +1,888 @@
+{
+  "name": "Enrich Agile CRM Companies with INSEE",
+  "nodes": [
+    {
+      "id": "enrich-agile-crm-companies-with-insee-manual",
+      "name": "Enrich Agile CRM manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-schedule",
+      "name": "Enrich Agile CRM daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 0 0 * * *"
+            }
+          ]
+        }
+      },
+      "position": [
+        230,
+        0
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-settings",
+      "name": "Set the Agile CRM subdomain",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function agileSettings(tenant) {\n  if (\n    typeof tenant !== \"string\" ||\n    !/^[a-z0-9](?:[a-z0-9-]{0,59}[a-z0-9])?$/.test(tenant) ||\n    tenant === \"your-tenant\"\n  ) {\n    throw Error(\"Set the Agile CRM subdomain.\");\n  }\n  return { base: \"https://\" + tenant + \".agilecrm.com/dev/api/\" };\n}\n\nconst tenant = \"your-tenant\";\nreturn [{ json: agileSettings(tenant) }];\n"
+      },
+      "position": [
+        460,
+        0
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-read",
+      "name": "List the Agile CRM companies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.base+\"contacts/companies/list\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "page_size",
+              "value": "25"
+            },
+            {
+              "name": "global_sort_key",
+              "value": "-created_time"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "body",
+                    "name": "cursor",
+                    "value": "={{ $response.body?.at(-1)?.cursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body?.at(-1)?.cursor }}",
+              "limitPagesFetched": true,
+              "maxRequests": 40,
+              "requestInterval": 0
+            }
+          }
+        }
+      },
+      "position": [
+        690,
+        0
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-select",
+      "name": "Select the eligible companies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function cleanCompanyName(value) {\n  if (typeof value !== \"string\" || /[\\u0000-\\u001f\\u007f]/.test(value)) return \"\";\n  const name = value.normalize(\"NFC\").trim().replace(/\\s+/g, \" \");\n  return name.length <= 180 ? name : \"\";\n}\n\nfunction agileCompany(record) {\n  const value = record?.id;\n  const id =\n    typeof value === \"string\" && /^\\d{1,25}$/.test(value)\n      ? value\n      : Number.isSafeInteger(value) && value > 0\n        ? String(value)\n        : null;\n  if (id === null || record.type !== \"COMPANY\" || !Array.isArray(record.properties))\n    throw Error(\"Agile CRM did not return a valid company record.\");\n  const properties = record.properties;\n  const name = properties\n    .filter((x) => x?.name === \"name\" && x.type === \"SYSTEM\")\n    .map((x) => cleanCompanyName(x.value));\n  const ids = properties\n    .filter((x) => x?.name === \"SIREN\" && x.type === \"CUSTOM\")\n    .map((x) => String(x.value ?? \"\").trim())\n    .filter(Boolean);\n  const lock = properties.some((x) => x?.name === \"RO\" && String(x.value).trim() === \"1\");\n  const offices = properties\n    .filter((x) => x?.name === \"address\" && x.type === \"SYSTEM\" && x.subtype === \"office\")\n    .map((x) => x.value);\n  return {\n    id,\n    name: name.length === 1 ? name[0] : \"\",\n    siren: ids.length === 1 && /^\\d{9}$/.test(ids[0]) ? ids[0] : null,\n    eligible:\n      !lock &&\n      name.length === 1 &&\n      Boolean(name[0]) &&\n      (ids.length === 0 || (ids.length === 1 && /^\\d{9}$/.test(ids[0]))),\n    offices,\n  };\n}\n\nfunction agilePage(state, body, maxPages) {\n  if (!Array.isArray(body)) throw Error(\"Agile CRM did not return a company list.\");\n  const last = body.at(-1),\n    cursor = last?.cursor ?? null;\n  if (\n    cursor !== null &&\n    (typeof cursor !== \"string\" ||\n      !cursor ||\n      cursor.length > 2048 ||\n      state.cursors.includes(cursor))\n  ) {\n    throw Error(\"Agile CRM returned an invalid or repeated cursor.\");\n  }\n  const seen = new Set(state.ids);\n  for (const record of body) {\n    const company = agileCompany(record);\n    if (seen.has(company.id)) throw Error(\"Agile CRM repeated a company before the list ended.\");\n    seen.add(company.id);\n    if (company.eligible)\n      state.companies.push({ id: company.id, name: company.name, siren: company.siren });\n  }\n  state.ids = [...seen];\n  if (cursor !== null) {\n    state.cursors.push(cursor);\n    if (state.cursors.length >= maxPages)\n      throw Error(\"Agile CRM exceeded the page limit. No companies were updated.\");\n  }\n  state.cursor = cursor;\n  return state;\n}\n\nconst pages = $input.all();\nlet state = { cursor: null, cursors: [], ids: [], companies: [] };\nfor (const item of pages) {\n  if (item.json.statusCode !== 200) throw Error(\"Agile CRM did not return a company page.\");\n  state = agilePage(state, item.json.body, 40);\n}\nif (state.cursor !== null) throw Error(\"Agile CRM pagination stopped before the last page.\");\nreturn state.companies.length\n  ? state.companies.map((company) => ({ json: { company } }))\n  : [{ json: { empty: true } }];\n"
+      },
+      "position": [
+        920,
+        0
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-found",
+      "name": "Are there eligible companies?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.empty !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1150,
+        0
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-loop",
+      "name": "Process each original company",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        1380,
+        0
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-searchPlan",
+      "name": "Build the exact company lookup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function inseeCompanyLookup(company) {\n  const base = \"https://api.insee.fr/api-sirene/3.11/siren\";\n  if (company.siren) return base + \"/\" + company.siren;\n  const quoted = company.name.replace(/[\\\\\"]/g, (character) => \"\\\\\" + character);\n  return (\n    base +\n    \"?q=\" +\n    encodeURIComponent(\n      'periode(denominationUniteLegale:\"' + quoted + '\" AND etatAdministratifUniteLegale:A)',\n    ) +\n    \"&nombre=2\"\n  );\n}\n\nconst { company } = $input.first().json;\nreturn [{ json: { company, url: inseeCompanyLookup(company) } }];\n"
+      },
+      "position": [
+        1610,
+        0
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-search",
+      "name": "Look up the registered legal unit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        0,
+        245
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-legal",
+      "name": "Confirm the legal unit and headquarters ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function cleanCompanyName(value) {\n  if (typeof value !== \"string\" || /[\\u0000-\\u001f\\u007f]/.test(value)) return \"\";\n  const name = value.normalize(\"NFC\").trim().replace(/\\s+/g, \" \");\n  return name.length <= 180 ? name : \"\";\n}\n\nfunction inseeLegalMatch(candidate, status, body) {\n  if (status === 404) return null;\n  if (status !== 200) throw Error(\"INSEE could not read the legal unit. HTTP \" + status + \".\");\n  let unit;\n  if (candidate.siren) unit = body?.uniteLegale;\n  else {\n    const count = body?.header?.total;\n    if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(body?.unitesLegales)) {\n      throw Error(\"INSEE did not return a complete legal-unit search result.\");\n    }\n    if (count !== 1 || body.unitesLegales.length !== 1) return null;\n    unit = body.unitesLegales[0];\n  }\n  if (\n    !unit ||\n    typeof unit.siren !== \"string\" ||\n    !/^\\d{9}$/.test(unit.siren) ||\n    unit.statutDiffusionUniteLegale !== \"O\" ||\n    (candidate.siren && unit.siren !== candidate.siren) ||\n    !Array.isArray(unit.periodesUniteLegale)\n  )\n    return null;\n  const current = unit.periodesUniteLegale.filter((x) => x?.dateFin === null);\n  if (current.length !== 1) return null;\n  const period = current[0];\n  if (\n    cleanCompanyName(period.denominationUniteLegale).toLowerCase() !==\n      candidate.name.toLowerCase() ||\n    period.etatAdministratifUniteLegale !== \"A\" ||\n    typeof period.nicSiegeUniteLegale !== \"string\" ||\n    !/^\\d{5}$/.test(period.nicSiegeUniteLegale)\n  )\n    return null;\n  const siret = unit.siren + period.nicSiegeUniteLegale;\n  return { siren: unit.siren, siret, url: \"https://api.insee.fr/api-sirene/3.11/siret/\" + siret };\n}\n\nconst { company } = $(\"Build the exact company lookup\").itemMatching(0).json,\n  response = $input.first().json;\nreturn [\n  {\n    json: { company, unit: inseeLegalMatch(company, response.statusCode, response.body) },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        230,
+        245
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-legalGate",
+      "name": "Did one valid legal unit match?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.unit !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        460,
+        245
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-headquarters",
+      "name": "Read the registered headquarters",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.unit.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        690,
+        245
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-office",
+      "name": "Check the exact headquarters address",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function cleanCompanyName(value) {\n  if (typeof value !== \"string\" || /[\\u0000-\\u001f\\u007f]/.test(value)) return \"\";\n  const name = value.normalize(\"NFC\").trim().replace(/\\s+/g, \" \");\n  return name.length <= 180 ? name : \"\";\n}\n\nfunction inseeHeadquarters(candidate, unit, status, body) {\n  if (status === 404) return null;\n  if (status !== 200) throw Error(\"INSEE could not read the headquarters. HTTP \" + status + \".\");\n  const office = body?.etablissement;\n  if (\n    !office ||\n    office.siret !== unit.siret ||\n    office.siren !== unit.siren ||\n    office.etablissementSiege !== true ||\n    office.statutDiffusionEtablissement !== \"O\" ||\n    cleanCompanyName(office.uniteLegale?.denominationUniteLegale).toLowerCase() !==\n      candidate.name.toLowerCase()\n  )\n    return null;\n  const periods = office.periodesEtablissement;\n  if (\n    !Array.isArray(periods) ||\n    periods.filter((x) => x?.dateFin === null && x.etatAdministratifEtablissement === \"A\")\n      .length !== 1\n  )\n    return null;\n  const addr = office.adresseEtablissement;\n  const text = (value) =>\n    typeof value === \"string\" &&\n    value.length <= 180 &&\n    !/[\\u0000-\\u001f\\u007f]/.test(value) &&\n    value.trim() !== \"[ND]\"\n      ? value.trim()\n      : \"\";\n  const street = text(addr?.libelleVoieEtablissement),\n    zip = text(addr?.codePostalEtablissement),\n    city = text(addr?.libelleCommuneEtablissement);\n  if (!street || !/^\\d{5}$/.test(zip) || !city) return null;\n  const address = [\n    text(addr.complementAdresseEtablissement),\n    [\n      text(addr.numeroVoieEtablissement),\n      text(addr.indiceRepetitionEtablissement),\n      text(addr.typeVoieEtablissement),\n      street,\n    ]\n      .filter(Boolean)\n      .join(\" \"),\n    zip + \" \" + city,\n  ]\n    .filter(Boolean)\n    .join(\"\\n\");\n  return { siren: unit.siren, address };\n}\n\nconst { company, unit } = $(\"Confirm the legal unit and headquarters ID\").itemMatching(0).json,\n  response = $input.first().json;\nreturn [\n  {\n    json: { company, office: inseeHeadquarters(company, unit, response.statusCode, response.body) },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        920,
+        245
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-officeGate",
+      "name": "Did the headquarters match?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.office !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1150,
+        245
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-recheck",
+      "name": "Recheck the original Agile CRM company",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Set the Agile CRM subdomain').first().json.base+\"contacts/\"+$json.company.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        1380,
+        245
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-plan",
+      "name": "Plan changes for the same Agile CRM ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function cleanCompanyName(value) {\n  if (typeof value !== \"string\" || /[\\u0000-\\u001f\\u007f]/.test(value)) return \"\";\n  const name = value.normalize(\"NFC\").trim().replace(/\\s+/g, \" \");\n  return name.length <= 180 ? name : \"\";\n}\n\nfunction agileCompany(record) {\n  const value = record?.id;\n  const id =\n    typeof value === \"string\" && /^\\d{1,25}$/.test(value)\n      ? value\n      : Number.isSafeInteger(value) && value > 0\n        ? String(value)\n        : null;\n  if (id === null || record.type !== \"COMPANY\" || !Array.isArray(record.properties))\n    throw Error(\"Agile CRM did not return a valid company record.\");\n  const properties = record.properties;\n  const name = properties\n    .filter((x) => x?.name === \"name\" && x.type === \"SYSTEM\")\n    .map((x) => cleanCompanyName(x.value));\n  const ids = properties\n    .filter((x) => x?.name === \"SIREN\" && x.type === \"CUSTOM\")\n    .map((x) => String(x.value ?? \"\").trim())\n    .filter(Boolean);\n  const lock = properties.some((x) => x?.name === \"RO\" && String(x.value).trim() === \"1\");\n  const offices = properties\n    .filter((x) => x?.name === \"address\" && x.type === \"SYSTEM\" && x.subtype === \"office\")\n    .map((x) => x.value);\n  return {\n    id,\n    name: name.length === 1 ? name[0] : \"\",\n    siren: ids.length === 1 && /^\\d{9}$/.test(ids[0]) ? ids[0] : null,\n    eligible:\n      !lock &&\n      name.length === 1 &&\n      Boolean(name[0]) &&\n      (ids.length === 0 || (ids.length === 1 && /^\\d{9}$/.test(ids[0]))),\n    offices,\n  };\n}\n\nfunction agileUpdatePlan(candidate, office, record) {\n  const fresh = agileCompany(record);\n  if (\n    fresh.id !== candidate.id ||\n    !fresh.eligible ||\n    fresh.name.toLowerCase() !== candidate.name.toLowerCase() ||\n    (fresh.siren && fresh.siren !== office.siren) ||\n    fresh.offices.length > 1\n  )\n    return null;\n  if (\n    fresh.siren === office.siren &&\n    fresh.offices.length === 1 &&\n    fresh.offices[0] === office.address\n  )\n    return null;\n  return {\n    id: candidate.id,\n    properties: [\n      { type: \"SYSTEM\", subtype: \"office\", name: \"address\", value: office.address },\n      { type: \"CUSTOM\", subtype: \"TEXT\", name: \"SIREN\", value: office.siren },\n    ],\n  };\n}\n\nconst { company, office } = $(\"Check the exact headquarters address\").itemMatching(0).json,\n  response = $input.first().json;\nif (response.statusCode !== 200 && response.statusCode !== 404)\n  throw Error(\"Agile CRM could not recheck company \" + company.id + \".\");\nconst patch = response.statusCode === 200 ? agileUpdatePlan(company, office, response.body) : null;\nreturn [{ json: { company, office, patch }, pairedItem: { item: 0 } }];\n"
+      },
+      "position": [
+        1610,
+        245
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-change",
+      "name": "Are the two fields ready to update?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.patch !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        490
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-put",
+      "name": "Update the company address and SIREN",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Set the Agile CRM subdomain').first().json.base+\"contacts/edit-properties\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.patch }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "text",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        230,
+        490
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-checkStatus",
+      "name": "Check the CRM update status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const { company, office } = $(\"Plan changes for the same Agile CRM ID\").itemMatching(0).json,\n  response = $input.first().json;\nif (![200, 204].includes(response.statusCode))\n  throw Error(\"Agile CRM did not confirm company \" + company.id + \". Inspect it before retrying.\");\nreturn [{ json: { company, office }, pairedItem: { item: 0 } }];\n"
+      },
+      "position": [
+        460,
+        490
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-readback",
+      "name": "Read back the updated company",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Set the Agile CRM subdomain').first().json.base+\"contacts/\"+$json.company.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "position": [
+        690,
+        490
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-confirm",
+      "name": "Confirm the two updated fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function cleanCompanyName(value) {\n  if (typeof value !== \"string\" || /[\\u0000-\\u001f\\u007f]/.test(value)) return \"\";\n  const name = value.normalize(\"NFC\").trim().replace(/\\s+/g, \" \");\n  return name.length <= 180 ? name : \"\";\n}\n\nfunction agileCompany(record) {\n  const value = record?.id;\n  const id =\n    typeof value === \"string\" && /^\\d{1,25}$/.test(value)\n      ? value\n      : Number.isSafeInteger(value) && value > 0\n        ? String(value)\n        : null;\n  if (id === null || record.type !== \"COMPANY\" || !Array.isArray(record.properties))\n    throw Error(\"Agile CRM did not return a valid company record.\");\n  const properties = record.properties;\n  const name = properties\n    .filter((x) => x?.name === \"name\" && x.type === \"SYSTEM\")\n    .map((x) => cleanCompanyName(x.value));\n  const ids = properties\n    .filter((x) => x?.name === \"SIREN\" && x.type === \"CUSTOM\")\n    .map((x) => String(x.value ?? \"\").trim())\n    .filter(Boolean);\n  const lock = properties.some((x) => x?.name === \"RO\" && String(x.value).trim() === \"1\");\n  const offices = properties\n    .filter((x) => x?.name === \"address\" && x.type === \"SYSTEM\" && x.subtype === \"office\")\n    .map((x) => x.value);\n  return {\n    id,\n    name: name.length === 1 ? name[0] : \"\",\n    siren: ids.length === 1 && /^\\d{9}$/.test(ids[0]) ? ids[0] : null,\n    eligible:\n      !lock &&\n      name.length === 1 &&\n      Boolean(name[0]) &&\n      (ids.length === 0 || (ids.length === 1 && /^\\d{9}$/.test(ids[0]))),\n    offices,\n  };\n}\n\nfunction confirmAgileEnrichment(candidate, office, record) {\n  let fresh;\n  try {\n    fresh = agileCompany(record);\n  } catch {\n    throw Error(\n      \"Agile CRM did not confirm company \" + candidate.id + \". Inspect it before retrying.\",\n    );\n  }\n  if (\n    fresh.id !== candidate.id ||\n    fresh.name.toLowerCase() !== candidate.name.toLowerCase() ||\n    fresh.siren !== office.siren ||\n    fresh.offices.length !== 1 ||\n    fresh.offices[0] !== office.address\n  ) {\n    throw Error(\n      \"Agile CRM did not confirm company \" + candidate.id + \". Inspect it before retrying.\",\n    );\n  }\n  return { companyId: candidate.id, siren: office.siren };\n}\n\nconst { company, office } = $(\"Check the CRM update status\").itemMatching(0).json,\n  response = $input.first().json;\nreturn [\n  {\n    json: confirmAgileEnrichment(\n      company,\n      office,\n      response.statusCode === 200 ? response.body : null,\n    ),\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        920,
+        490
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-pace",
+      "name": "Wait between company lookups",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 4.2,
+        "unit": "seconds"
+      },
+      "position": [
+        1150,
+        490
+      ]
+    },
+    {
+      "id": "enrich-agile-crm-companies-with-insee-summary",
+      "name": "Summarize the confirmed updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const entries = $input\n  .all()\n  .map((item) => item.json)\n  .filter((item) => item.empty !== true);\nconst updated = entries.filter(\n  (item) => typeof item.companyId === \"string\" && typeof item.siren === \"string\",\n);\nreturn [{ json: { eligible: entries.length, updated, skipped: entries.length - updated.length } }];\n"
+      },
+      "position": [
+        1380,
+        490
+      ]
+    }
+  ],
+  "connections": {
+    "Enrich Agile CRM manually": {
+      "main": [
+        [
+          {
+            "node": "Set the Agile CRM subdomain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the Agile CRM subdomain": {
+      "main": [
+        [
+          {
+            "node": "List the Agile CRM companies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List the Agile CRM companies": {
+      "main": [
+        [
+          {
+            "node": "Select the eligible companies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select the eligible companies": {
+      "main": [
+        [
+          {
+            "node": "Are there eligible companies?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are there eligible companies?": {
+      "main": [
+        [
+          {
+            "node": "Process each original company",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Summarize the confirmed updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich Agile CRM daily": {
+      "main": [
+        [
+          {
+            "node": "Set the Agile CRM subdomain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process each original company": {
+      "main": [
+        [
+          {
+            "node": "Summarize the confirmed updates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build the exact company lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build the exact company lookup": {
+      "main": [
+        [
+          {
+            "node": "Look up the registered legal unit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up the registered legal unit": {
+      "main": [
+        [
+          {
+            "node": "Confirm the legal unit and headquarters ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the legal unit and headquarters ID": {
+      "main": [
+        [
+          {
+            "node": "Did one valid legal unit match?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did one valid legal unit match?": {
+      "main": [
+        [
+          {
+            "node": "Read the registered headquarters",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait between company lookups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the registered headquarters": {
+      "main": [
+        [
+          {
+            "node": "Check the exact headquarters address",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the exact headquarters address": {
+      "main": [
+        [
+          {
+            "node": "Did the headquarters match?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did the headquarters match?": {
+      "main": [
+        [
+          {
+            "node": "Recheck the original Agile CRM company",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait between company lookups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck the original Agile CRM company": {
+      "main": [
+        [
+          {
+            "node": "Plan changes for the same Agile CRM ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan changes for the same Agile CRM ID": {
+      "main": [
+        [
+          {
+            "node": "Are the two fields ready to update?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are the two fields ready to update?": {
+      "main": [
+        [
+          {
+            "node": "Update the company address and SIREN",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait between company lookups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update the company address and SIREN": {
+      "main": [
+        [
+          {
+            "node": "Check the CRM update status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the CRM update status": {
+      "main": [
+        [
+          {
+            "node": "Read back the updated company",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read back the updated company": {
+      "main": [
+        [
+          {
+            "node": "Confirm the two updated fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the two updated fields": {
+      "main": [
+        [
+          {
+            "node": "Wait between company lookups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait between company lookups": {
+      "main": [
+        [
+          {
+            "node": "Process each original company",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "pinData": {}
+}
