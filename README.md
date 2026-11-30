@@ -1429,6 +1429,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 ## IT & Security
 
 - [Analyze Reported Email with Sublime Security](workflows/analyze-reported-email-with-sublime-security/) - Analyze attached email reports with your organization’s active Sublime Security rules and send a summary to a private Slack channel.
+- [Notify Contacts of Palo Alto Advisories](workflows/notify-contacts-of-palo-alto-advisories/) - Check the official advisory feed and notify the contacts for GlobalProtect and Traps. Create a Jira maintenance issue for GlobalProtect first.
 
 ## Contribute
 

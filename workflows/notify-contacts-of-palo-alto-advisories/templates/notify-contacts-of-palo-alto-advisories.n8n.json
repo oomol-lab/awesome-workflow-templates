@@ -1,0 +1,477 @@
+{
+  "name": "Notify Contacts of Palo Alto Advisories",
+  "nodes": [
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-manual",
+      "name": "Check advisories now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        238
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-schedule",
+      "name": "Check daily at 1 a.m.",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 1,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-feed",
+      "name": "Read the official advisory feed",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "parameters": {
+        "url": "https://security.paloaltonetworks.com/rss.xml",
+        "options": {
+          "ignoreSSL": false
+        }
+      },
+      "position": [
+        448,
+        0
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-plan",
+      "name": "Select recent product advisories",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function advisoryPlan(items, cutoff) {\n  const notices = [];\n  const seen = new Set();\n  for (const row of items) {\n    const title = typeof row?.title === \"string\" ? row.title.trim() : \"\";\n    const link = typeof row?.link === \"string\" ? row.link : \"\";\n    const published = typeof row?.pubDate === \"string\" ? Date.parse(row.pubDate) : NaN;\n    if (\n      !title ||\n      !/^https:\\/\\/security\\.paloaltonetworks\\.com\\/[^\\s]+$/i.test(link) ||\n      !(published > cutoff)\n    )\n      continue;\n    for (const product of [\"GlobalProtect\", \"Traps\"]) {\n      const key = product + \" \" + link;\n      if (!title.includes(product) || seen.has(key)) continue;\n      notices.push({ product, title, link });\n      seen.add(key);\n    }\n  }\n  return notices;\n}\nconst notices = advisoryPlan(\n  $input.all().map((item) => item.json),\n  $today.minus({ days: 1 }).toMillis(),\n);\nreturn [{ json: { notices, confirmed: [] } }];\n"
+      },
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-any",
+      "name": "Any relevant advisory?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.notices.length>0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-config",
+      "name": "Choose the contact directory",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const spreadsheetId = \"\";\nconst tabName = \"Contacts\";\nif (!/^[A-Za-z0-9_-]{8,128}$/.test(spreadsheetId) || !tabName.trim())\n  throw Error(\"Choose a Google Sheets directory.\");\nconst range = \"'\" + tabName.replaceAll(\"'\", \"''\") + \"'!A:C\";\nreturn [{ json: { spreadsheetId, range } }];\n"
+      },
+      "position": [
+        1120,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-directory",
+      "name": "Read the contact directory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\"+$json.spreadsheetId+\"/values/\"+encodeURIComponent($json.range)+\"?valueRenderOption=FORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1344,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-queue",
+      "name": "Match advisories to contacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function advisoryJobs(notices, values) {\n  const headers = Array.isArray(values?.[0])\n    ? values[0].map((v) => String(v).trim().toLowerCase())\n    : [];\n  const keys = [\"product\", \"name\", \"email\"];\n  if (keys.some((key) => headers.filter((value) => value === key).length !== 1))\n    throw Error(\"Enter exactly one product, name and email column in the directory.\");\n  const [productColumn, nameColumn, emailColumn] = keys.map((key) => headers.indexOf(key));\n  const people = { GlobalProtect: new Map(), Traps: new Map() };\n  for (const row of values.slice(1)) {\n    const product = { globalprotect: \"GlobalProtect\", traps: \"Traps\" }[\n      String(row[productColumn] ?? \"\")\n        .trim()\n        .toLowerCase()\n    ];\n    if (!Object.hasOwn(people, product)) continue;\n    const name = String(row[nameColumn] ?? \"\").trim();\n    const email = String(row[emailColumn] ?? \"\").trim();\n    if (\n      !name ||\n      !/^[A-Za-z0-9.!#$%&'*+/=?^_\\x60{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$/.test(email)\n    )\n      throw Error(\"Check the directory name and email for \" + product + \".\");\n    people[product].set(email.toLowerCase(), { name: name.split(/\\s+/)[0], email });\n  }\n  const jobs = [];\n  for (const notice of notices) {\n    if (notice.product === \"GlobalProtect\") jobs.push({ kind: \"jira\", ...notice });\n    for (const { name, email } of people[notice.product].values()) {\n      jobs.push({\n        kind: \"mail\",\n        ...notice,\n        email,\n        subject: \"New \" + notice.product + \" security advisory\",\n        message:\n          \"Dear \" +\n          name +\n          \",\\n\\nA new Palo Alto Networks security advisory applies to \" +\n          notice.product +\n          \":\\n\\n\" +\n          notice.title +\n          \"\\n\" +\n          notice.link +\n          \"\\n\\nRegards,\\nSecurity team\",\n      });\n    }\n  }\n  return { jobs, cursor: 0, confirmed: [] };\n}\nreturn [\n  {\n    json: advisoryJobs(\n      $(\"Select recent product advisories\").first().json.notices,\n      $input.first().json.values,\n    ),\n  },\n];\n"
+      },
+      "position": [
+        1568,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-ready",
+      "name": "Is another action pending?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.cursor<$json.jobs.length }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1792,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-kind",
+      "name": "Does this action create a Jira issue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.jobs[$json.cursor].kind===\"jira\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-jira",
+      "name": "Create the GlobalProtect maintenance issue",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "parameters": {
+        "jiraVersion": "cloud",
+        "resource": "issue",
+        "operation": "create",
+        "project": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "issueType": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "summary": "={{ $json.jobs[$json.cursor].title.slice(0,255) }}",
+        "additionalFields": {
+          "description": "={{ $json.jobs[$json.cursor].title+\"\\n\"+$json.jobs[$json.cursor].link }}"
+        }
+      },
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-gmail",
+      "name": "Email the matching contact",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "send",
+        "emailType": "text",
+        "sendTo": "={{ $json.jobs[$json.cursor].email }}",
+        "subject": "={{ $json.jobs[$json.cursor].subject }}",
+        "message": "={{ $json.jobs[$json.cursor].message }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "position": [
+        448,
+        238
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-receipt",
+      "name": "Confirm the current action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function advisoryReceipt(state, response) {\n  const job = state.jobs[state.cursor];\n  let receipt;\n  if (job.kind === \"jira\") {\n    if (\n      typeof response?.key !== \"string\" ||\n      !response.key.trim() ||\n      !/^[1-9][0-9]*$/.test(String(response.id ?? \"\"))\n    )\n      throw Error(\n        \"Jira did not confirm a maintenance issue for \" +\n          job.link +\n          \". Check Jira before rerunning.\",\n      );\n    receipt = { kind: job.kind, product: job.product, link: job.link, issueKey: response.key };\n  } else {\n    if (typeof response?.id !== \"string\" || !response.id.trim())\n      throw Error(\n        \"Gmail did not confirm a send for \" + job.link + \". Check Sent before rerunning.\",\n      );\n    receipt = { kind: job.kind, product: job.product, link: job.link, messageId: response.id };\n  }\n  return { ...state, cursor: state.cursor + 1, confirmed: [...state.confirmed, receipt] };\n}\nconst state = $(\"Does this action create a Jira issue?\").item.json;\nreturn [{ json: advisoryReceipt(state, $input.first().json) }];\n"
+      },
+      "position": [
+        672,
+        238
+      ]
+    },
+    {
+      "id": "notify-contacts-of-palo-alto-advisories-out",
+      "name": "Return the notification summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { confirmed: $input.first().json.confirmed } }];\n"
+      },
+      "position": [
+        896,
+        238
+      ]
+    }
+  ],
+  "connections": {
+    "Check advisories now": {
+      "main": [
+        [
+          {
+            "node": "Read the official advisory feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check daily at 1 a.m.": {
+      "main": [
+        [
+          {
+            "node": "Read the official advisory feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the official advisory feed": {
+      "main": [
+        [
+          {
+            "node": "Select recent product advisories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select recent product advisories": {
+      "main": [
+        [
+          {
+            "node": "Any relevant advisory?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any relevant advisory?": {
+      "main": [
+        [
+          {
+            "node": "Choose the contact directory",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the notification summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose the contact directory": {
+      "main": [
+        [
+          {
+            "node": "Read the contact directory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the contact directory": {
+      "main": [
+        [
+          {
+            "node": "Match advisories to contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match advisories to contacts": {
+      "main": [
+        [
+          {
+            "node": "Is another action pending?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is another action pending?": {
+      "main": [
+        [
+          {
+            "node": "Does this action create a Jira issue?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the notification summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Does this action create a Jira issue?": {
+      "main": [
+        [
+          {
+            "node": "Create the GlobalProtect maintenance issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email the matching contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create the GlobalProtect maintenance issue": {
+      "main": [
+        [
+          {
+            "node": "Confirm the current action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email the matching contact": {
+      "main": [
+        [
+          {
+            "node": "Confirm the current action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the current action": {
+      "main": [
+        [
+          {
+            "node": "Is another action pending?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveExecutionProgress": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}
