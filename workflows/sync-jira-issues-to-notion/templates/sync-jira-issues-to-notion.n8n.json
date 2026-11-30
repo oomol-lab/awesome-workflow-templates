@@ -1,0 +1,355 @@
+{
+  "name": "Sync Jira Issues to Notion",
+  "nodes": [
+    {
+      "id": "sync-jira-issues-to-notion-hook",
+      "name": "Receive signed Jira event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sync-jira-issues-to-notion",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "sync-jira-issues-to-notion-verify",
+      "name": "Verify Jira event and configure scope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function readJiraEvent(body, settings) {\n  const event = body?.webhookEvent;\n  const actions = {\n    \"jira:issue_created\": \"create\",\n    \"jira:issue_updated\": \"update\",\n    \"jira:issue_deleted\": \"archive\",\n  };\n  if (!Object.hasOwn(actions, event)) return { status: 200, sync: false };\n  const issue = body.issue;\n  const id = typeof issue?.id === \"string\" && /^[1-9]\\d*$/.test(issue.id) ? Number(issue.id) : NaN;\n  const key = issue?.key;\n  const siteApi = settings.jiraSite + \"/rest/api/\";\n  if (\n    !Number.isSafeInteger(id) ||\n    typeof key !== \"string\" ||\n    !key.startsWith(settings.projectKey + \"-\") ||\n    !/^[A-Z][A-Z0-9_]*-[1-9]\\d*$/.test(key) ||\n    (issue.fields?.project?.key != null && issue.fields.project.key !== settings.projectKey) ||\n    typeof issue.self !== \"string\" ||\n    !issue.self.startsWith(siteApi) ||\n    !/^(?:2|3|latest)\\/issue\\/[1-9]\\d*$/.test(issue.self.slice(siteApi.length)) ||\n    !issue.self.endsWith(\"/\" + issue.id)\n  ) {\n    return { status: 400, sync: false };\n  }\n  const action = actions[event];\n  if (action === \"archive\") return { status: 200, sync: true, action, id };\n  const status = issue.fields?.status?.name;\n  const title = issue.fields?.summary;\n  if (!Object.hasOwn(settings.statusMap, status)) return { status: 200, sync: false };\n  if (typeof title !== \"string\" || !title.trim() || title.length > 2000) {\n    return { status: 400, sync: false };\n  }\n  return {\n    status: 200,\n    sync: true,\n    action,\n    id,\n    key,\n    title,\n    notionStatus: settings.statusMap[status],\n    link: settings.jiraSite + \"/browse/\" + key,\n  };\n}\nconst settings = {\n  jiraSite: \"https://YOUR_SITE.atlassian.net\",\n  projectKey: \"\",\n  dataSourceId: \"\",\n  statusMap: { \"To Do\": \"To do\", \"In Progress\": \"In progress\", Done: \"Done\" },\n};\nconst { createHmac, timingSafeEqual } = require(\"crypto\");\nconst signature = $json.headers?.[\"x-hub-signature\"];\nif (typeof signature !== \"string\" || !/^sha256=[0-9a-f]{64}$/i.test(signature)) {\n  return { json: { status: 401, sync: false } };\n}\nconst secret = $env.JIRA_NOTION_WEBHOOK_SECRET;\nif (typeof secret !== \"string\" || secret.length < 32) {\n  throw new Error(\"Configure a dedicated Jira webhook signing secret of at least 32 characters.\");\n}\nconst raw = await helpers.getBinaryDataBuffer($itemIndex, \"data\");\nconst expected = createHmac(\"sha256\", secret).update(raw).digest();\nif (!timingSafeEqual(Buffer.from(signature.slice(7), \"hex\"), expected)) {\n  return { json: { status: 401, sync: false } };\n}\nif (\n  !/^https:\\/\\/[a-z0-9-]+\\.atlassian\\.net$/.test(settings.jiraSite) ||\n  !/^[A-Z][A-Z0-9_]*$/.test(settings.projectKey) ||\n  !/^[0-9a-f]{32}$|^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(settings.dataSourceId) ||\n  Object.values(settings.statusMap).some((status) => typeof status !== \"string\" || !status.trim())\n) {\n  throw new Error(\"Configure your Jira Cloud site, project, Notion data source and status names.\");\n}\nlet body;\ntry {\n  body = JSON.parse(raw.toString(\"utf8\"));\n} catch {\n  return { json: { status: 400, sync: false } };\n}\nreturn { json: { ...readJiraEvent(body, settings), dataSourceId: settings.dataSourceId } };\n"
+      }
+    },
+    {
+      "id": "sync-jira-issues-to-notion-acknowledge",
+      "name": "Acknowledge Jira",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { received: $json.status === 200 } }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      }
+    },
+    {
+      "id": "sync-jira-issues-to-notion-sync",
+      "name": "Sync this event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "continue",
+              "leftValue": "={{ $json.sync }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-jira-issues-to-notion-query",
+      "name": "Find pages with the Jira issue ID",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.notion.com/v1/data_sources/' + $json.dataSourceId + '/query' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2025-09-03"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { filter: { property: 'Issue ID', number: { equals: $json.id } }, page_size: 100 } }}",
+        "options": {
+          "timeout": 10000,
+          "lowercaseHeaders": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "body",
+                    "name": "start_cursor",
+                    "value": "={{ $response.body?.next_cursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.body?.has_more !== true || !$response.body?.next_cursor }}",
+              "limitPagesFetched": true,
+              "maxRequests": 10,
+              "requestInterval": 350
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-jira-issues-to-notion-plan",
+      "name": "Choose the matching Notion write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -80
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function planNotionWrite(replies, event, dataSourceId) {\n  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\n  const normalize = (id) =>\n    String(id ?? \"\")\n      .replace(/-/g, \"\")\n      .toLowerCase();\n  if (!replies.length) throw new Error(\"Notion did not return a query response.\");\n  let page;\n  for (const [index, reply] of replies.entries()) {\n    const body = reply.body;\n    if (\n      reply.statusCode !== 200 ||\n      body?.object !== \"list\" ||\n      !Array.isArray(body.results) ||\n      body.has_more !== index < replies.length - 1 ||\n      (body.has_more && (typeof body.next_cursor !== \"string\" || !body.next_cursor)) ||\n      (!body.has_more && body.next_cursor !== null)\n    ) {\n      throw new Error(\"Notion returned an incomplete or invalid lookup.\");\n    }\n    for (const result of body.results) {\n      if (\n        result?.object !== \"page\" ||\n        !uuid.test(result.id) ||\n        result.parent?.type !== \"data_source_id\" ||\n        normalize(result.parent.data_source_id) !== normalize(dataSourceId) ||\n        result.properties?.[\"Issue ID\"]?.number !== event.id\n      ) {\n        throw new Error(\"Notion returned a page outside the selected issue or data source.\");\n      }\n      if (page) throw new Error(\"Multiple Notion pages match this Jira issue ID.\");\n      page = result;\n    }\n  }\n  if (event.action === \"create\" ? Boolean(page) : !page || page.in_trash || page.archived) {\n    return { write: false };\n  }\n  const pages = \"https://api.notion.com/v1/pages\";\n  if (event.action === \"archive\") {\n    return {\n      write: true,\n      pageId: page.id,\n      method: \"PATCH\",\n      url: pages + \"/\" + page.id,\n      body: { in_trash: true },\n    };\n  }\n  const text = (content) => ({ type: \"text\", text: { content } });\n  const properties = {\n    Title: { title: [text(event.title)] },\n    Status: { select: { name: event.notionStatus } },\n  };\n  if (event.action === \"update\") {\n    return {\n      write: true,\n      pageId: page.id,\n      method: \"PATCH\",\n      url: pages + \"/\" + page.id,\n      body: { properties },\n    };\n  }\n  return {\n    write: true,\n    method: \"POST\",\n    url: pages,\n    body: {\n      parent: { type: \"data_source_id\", data_source_id: dataSourceId },\n      properties: {\n        ...properties,\n        \"Issue ID\": { number: event.id },\n        \"Issue Key\": { rich_text: [text(event.key)] },\n        Link: { url: event.link },\n      },\n    },\n  };\n}\nconst event = $(\"Verify Jira event and configure scope\").first().json;\nconst plan = planNotionWrite(\n  $input.all().map((item) => item.json),\n  event,\n  event.dataSourceId,\n);\nreturn [{ json: plan }];\n"
+      }
+    },
+    {
+      "id": "sync-jira-issues-to-notion-write",
+      "name": "Write needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        -80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "continue",
+              "leftValue": "={{ $json.write }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-jira-issues-to-notion-mutate",
+      "name": "Apply the Notion change",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        -160
+      ],
+      "parameters": {
+        "method": "={{ $json.method }}",
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2025-09-03"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000,
+          "lowercaseHeaders": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-jira-issues-to-notion-confirm",
+      "name": "Verify the Notion receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -160
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function confirmNotionWrite(reply, plan, event, dataSourceId) {\n  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\n  const row = reply.body;\n  const props = row?.properties;\n  const parent = row?.parent;\n  if (\n    reply.statusCode !== 200 ||\n    row?.object !== \"page\" ||\n    !uuid.test(row.id) ||\n    (plan.pageId && row.id !== plan.pageId) ||\n    parent?.type !== \"data_source_id\" ||\n    String(parent.data_source_id).replace(/-/g, \"\").toLowerCase() !==\n      dataSourceId.replace(/-/g, \"\").toLowerCase() ||\n    props?.[\"Issue ID\"]?.number !== event.id ||\n    (event.action === \"archive\"\n      ? row.in_trash !== true\n      : props.Title?.title?.map((part) => part.plain_text ?? part.text?.content).join(\"\") !==\n          event.title || props.Status?.select?.name !== event.notionStatus)\n  ) {\n    throw new Error(\"Notion did not confirm the change on the matching Jira issue page.\");\n  }\n  return { issueId: event.id, pageId: row.id, action: event.action };\n}\nconst event = $(\"Verify Jira event and configure scope\").first().json;\nreturn {\n  json: confirmNotionWrite(\n    $json,\n    $(\"Choose the matching Notion write\").first().json,\n    event,\n    event.dataSourceId,\n  ),\n};\n"
+      }
+    }
+  ],
+  "connections": {
+    "Receive signed Jira event": {
+      "main": [
+        [
+          {
+            "node": "Verify Jira event and configure scope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Jira event and configure scope": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge Jira": {
+      "main": [
+        [
+          {
+            "node": "Sync this event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync this event?": {
+      "main": [
+        [
+          {
+            "node": "Find pages with the Jira issue ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Find pages with the Jira issue ID": {
+      "main": [
+        [
+          {
+            "node": "Choose the matching Notion write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose the matching Notion write": {
+      "main": [
+        [
+          {
+            "node": "Write needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write needed?": {
+      "main": [
+        [
+          {
+            "node": "Apply the Notion change",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Apply the Notion change": {
+      "main": [
+        [
+          {
+            "node": "Verify the Notion receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  }
+}
