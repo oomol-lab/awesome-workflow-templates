@@ -1,0 +1,620 @@
+{
+  "name": "Send Facebook User Profile Changes to Mattermost",
+  "nodes": [
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-hook",
+      "name": "Receive Meta verification and event requests",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "parameters": {
+        "multipleMethods": true,
+        "httpMethod": [
+          "GET",
+          "POST"
+        ],
+        "path": "send-facebook-user-profile-changes-to-mattermost",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "position": [
+        0,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-getHash",
+      "name": "Hash the supplied Meta verify token",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "encoding": "hex",
+        "binaryData": false,
+        "value": "={{ typeof $json.query?.[\"hub.verify_token\"]===\"string\" && $json.query[\"hub.verify_token\"].length<=512 ? $json.query[\"hub.verify_token\"] : \"invalid-token\" }}",
+        "dataPropertyName": "tokenDigest"
+      },
+      "position": [
+        0,
+        80
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-getCheck",
+      "name": "Check the Meta verification request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function sameMetaDigest(supplied, expected) {\n  if (\n    typeof supplied !== \"string\" ||\n    typeof expected !== \"string\" ||\n    !/^[0-9a-f]{64}$/.test(supplied) ||\n    !/^[0-9a-f]{64}$/.test(expected)\n  )\n    return false;\n  let diff = 0;\n  for (let i = 0; i < 64; i++) diff |= supplied.charCodeAt(i) ^ expected.charCodeAt(i);\n  return diff === 0;\n}\n\nfunction metaChallenge(query, digest, expected) {\n  return query?.[\"hub.mode\"] === \"subscribe\" &&\n    typeof query[\"hub.verify_token\"] === \"string\" &&\n    query[\"hub.verify_token\"].length > 0 &&\n    query[\"hub.verify_token\"].length <= 512 &&\n    typeof query[\"hub.challenge\"] === \"string\" &&\n    /^\\d{1,30}$/.test(query[\"hub.challenge\"]) &&\n    sameMetaDigest(digest, expected)\n    ? { status: 200, text: query[\"hub.challenge\"] }\n    : { status: 403, text: \"Verification failed\" };\n}\n\nconst expected = \"YOUR_META_VERIFY_TOKEN_SHA256\";\nconst { query, tokenDigest } = $input.first().json;\nreturn [{ json: metaChallenge(query, tokenDigest, expected) }];\n"
+      },
+      "position": [
+        208,
+        80
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-getReply",
+      "name": "Return the Meta challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.text }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        416,
+        80
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-raw",
+      "name": "Read the original Meta request bytes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first();\nconst raw = await helpers.getBinaryDataBuffer(0, \"data\");\nreturn [\n  {\n    json: { raw: raw.toString(\"base64\"), signature: item.json.headers?.[\"x-hub-signature-256\"] },\n    binary: item.binary,\n  },\n];\n"
+      },
+      "position": [
+        208,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-sign",
+      "name": "Sign the original request with the Meta App Secret",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "dataPropertyName": "digest",
+        "encoding": "hex",
+        "secret": "={{ (()=>{throw Error(\"Configure the Meta App Secret\")})() }}"
+      },
+      "position": [
+        416,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-verify",
+      "name": "Verify the delivery and select user changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function sameMetaDigest(supplied, expected) {\n  if (\n    typeof supplied !== \"string\" ||\n    typeof expected !== \"string\" ||\n    !/^[0-9a-f]{64}$/.test(supplied) ||\n    !/^[0-9a-f]{64}$/.test(expected)\n  )\n    return false;\n  let diff = 0;\n  for (let i = 0; i < 64; i++) diff |= supplied.charCodeAt(i) ^ expected.charCodeAt(i);\n  return diff === 0;\n}\n\nfunction metaUserNotices(body, settings) {\n  if (\n    !body ||\n    typeof body !== \"object\" ||\n    Array.isArray(body) ||\n    typeof body.object !== \"string\" ||\n    !Array.isArray(body.entry)\n  ) {\n    return { status: 400, notices: [] };\n  }\n  if (body.object !== \"user\") return { status: 200, notices: [] };\n  const fields = settings.fields;\n  const compatible = [\"books\", \"hometown\", \"likes\", \"location\", \"music\", \"television\"];\n  if (\n    !/^[a-z0-9]{26}$/.test(settings.channelId) ||\n    !Array.isArray(fields) ||\n    !fields.length ||\n    fields.some((field) => !compatible.includes(field))\n  ) {\n    return { status: 503, notices: [] };\n  }\n  const notices = [],\n    keys = new Set();\n  const numericId = (value) => typeof value === \"string\" && /^[0-9]{1,30}$/.test(value);\n  let count = 0;\n  for (const entry of body.entry) {\n    if (!entry || typeof entry !== \"object\") continue;\n    const uid = entry.uid ?? entry.id;\n    if (\n      !numericId(uid) ||\n      (entry.id !== undefined && entry.id !== uid) ||\n      !Number.isSafeInteger(entry.time) ||\n      entry.time <= 0 ||\n      !Array.isArray(entry.changes)\n    )\n      continue;\n    count += entry.changes.length;\n    if (count > 1000) return { status: 400, notices: [] };\n    for (const change of entry.changes) {\n      if (!fields.includes(change?.field) || !numericId(change.value?.page)) continue;\n      const field = change.field,\n        page = change.value.page;\n      const verb =\n        typeof change.value.verb === \"string\" && /^[a-z]{1,15}$/.test(change.value.verb)\n          ? change.value.verb\n          : \"\";\n      const identity = JSON.stringify([settings.channelId, uid, entry.time, field, page, verb]);\n      if (keys.has(identity)) continue;\n      keys.add(identity);\n      const text =\n        verb === \"remove\" || verb === \"delete\"\n          ? \"The user with uid \" + uid + \" removed page \" + page + \" from their \" + field + \".\"\n          : \"The user with uid \" +\n            uid +\n            \" changed their \" +\n            field +\n            (field === \"hometown\" || field === \"location\" ? \" to \" : \" for page \") +\n            page +\n            \".\";\n      notices.push({ identity, text, channelId: settings.channelId });\n    }\n  }\n  return { status: 200, notices };\n}\n\nconst settings = { channelId: \"YOUR_MATTERMOST_CHANNEL_ID\", fields: [\"hometown\", \"location\"] };\nconst { digest, signature, raw } = $input.first().json;\nif (\n  typeof signature !== \"string\" ||\n  !signature.startsWith(\"sha256=\") ||\n  !sameMetaDigest(signature.slice(7), digest)\n) {\n  return [{ json: { status: 401, notices: [] } }];\n}\nlet value;\ntry {\n  value = JSON.parse(Buffer.from(raw, \"base64\").toString(\"utf8\"));\n} catch {\n  return [{ json: { status: 400, notices: [] } }];\n}\nreturn [{ json: metaUserNotices(value, settings) }];\n"
+      },
+      "position": [
+        624,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-ack",
+      "name": "Acknowledge the Meta delivery",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "position": [
+        832,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-items",
+      "name": "Prepare one notice per user change",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.first().json.notices.map((notice) => ({ json: notice, pairedItem: { item: 0 } }));\n"
+      },
+      "position": [
+        1040,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-key",
+      "name": "Hash the user change identity",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "encoding": "hex",
+        "binaryData": false,
+        "value": "={{ $json.identity }}",
+        "dataPropertyName": "request_key"
+      },
+      "position": [
+        1248,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-loop",
+      "name": "Process one user notice at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        1456,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-prior",
+      "name": "Look up the notification attempt",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_META_ATTEMPTS_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.request_key }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "position": [
+        1664,
+        390
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-guard",
+      "name": "Check whether the notice is new",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const notice = $(\"Process one user notice at a time\").itemMatching(0).json;\nreturn [\n  {\n    json: { ...notice, newNotice: Object.keys($input.first().json).length === 0 },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        1872,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-sendable",
+      "name": "Is this a new notice?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.newNotice }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        2080,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-reserve",
+      "name": "Reserve the Mattermost notice",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_META_ATTEMPTS_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_key": "={{ $json.request_key }}",
+            "status": "pending",
+            "receipt": ""
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        2288,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-reserved",
+      "name": "Read the reserved notice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const notice = $(\"Check whether the notice is new\").itemMatching(0).json;\nif ($input.first().json.request_key !== notice.request_key)\n  throw Error(\"The saved notice does not match this request.\");\nreturn [{ json: notice, pairedItem: { item: 0 } }];\n"
+      },
+      "position": [
+        2496,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-post",
+      "name": "Post this user change to Mattermost",
+      "type": "n8n-nodes-base.mattermost",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channelId": "={{ $json.channelId }}",
+        "message": "={{ $json.text }}",
+        "attachments": [],
+        "otherOptions": {}
+      },
+      "position": [
+        2704,
+        390
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-check",
+      "name": "Check the Mattermost post receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function metaMattermostReceipt(reply, notice) {\n  return /^[a-z0-9]{26}$/.test(reply?.id ?? \"\") &&\n    reply.channel_id === notice.channelId &&\n    reply.message === notice.text\n    ? { status: \"confirmed\", receipt: reply.id }\n    : { status: \"unconfirmed\", receipt: \"\" };\n}\n\nconst notice = $(\"Read the reserved notice\").all(0, $runIndex)[0].json;\nreturn [\n  {\n    json: { key: notice.request_key, ...metaMattermostReceipt($input.first().json, notice) },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        2912,
+        390
+      ]
+    },
+    {
+      "id": "send-facebook-user-profile-changes-to-mattermost-record",
+      "name": "Record the Mattermost outcome",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_META_ATTEMPTS_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "request_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.key }}"
+            },
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "pending"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "={{ $json.status }}",
+            "receipt": "={{ $json.receipt }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        3120,
+        390
+      ]
+    }
+  ],
+  "connections": {
+    "Receive Meta verification and event requests": {
+      "main": [
+        [
+          {
+            "node": "Hash the supplied Meta verify token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read the original Meta request bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hash the supplied Meta verify token": {
+      "main": [
+        [
+          {
+            "node": "Check the Meta verification request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the Meta verification request": {
+      "main": [
+        [
+          {
+            "node": "Return the Meta challenge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the original Meta request bytes": {
+      "main": [
+        [
+          {
+            "node": "Sign the original request with the Meta App Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign the original request with the Meta App Secret": {
+      "main": [
+        [
+          {
+            "node": "Verify the delivery and select user changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the delivery and select user changes": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the Meta delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the Meta delivery": {
+      "main": [
+        [
+          {
+            "node": "Prepare one notice per user change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare one notice per user change": {
+      "main": [
+        [
+          {
+            "node": "Hash the user change identity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hash the user change identity": {
+      "main": [
+        [
+          {
+            "node": "Process one user notice at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process one user notice at a time": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Look up the notification attempt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up the notification attempt": {
+      "main": [
+        [
+          {
+            "node": "Check whether the notice is new",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check whether the notice is new": {
+      "main": [
+        [
+          {
+            "node": "Is this a new notice?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this a new notice?": {
+      "main": [
+        [
+          {
+            "node": "Reserve the Mattermost notice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Process one user notice at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve the Mattermost notice": {
+      "main": [
+        [
+          {
+            "node": "Read the reserved notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the reserved notice": {
+      "main": [
+        [
+          {
+            "node": "Post this user change to Mattermost",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post this user change to Mattermost": {
+      "main": [
+        [
+          {
+            "node": "Check the Mattermost post receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the Mattermost post receipt": {
+      "main": [
+        [
+          {
+            "node": "Record the Mattermost outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record the Mattermost outcome": {
+      "main": [
+        [
+          {
+            "node": "Process one user notice at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}
