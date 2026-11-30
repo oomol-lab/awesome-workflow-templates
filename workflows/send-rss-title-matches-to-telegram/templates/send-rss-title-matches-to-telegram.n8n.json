@@ -1,0 +1,403 @@
+{
+  "name": "Send Matching RSS Posts to Telegram",
+  "nodes": [
+    {
+      "id": "send-rss-title-matches-to-telegram-start",
+      "name": "Check the feed hourly",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 1,
+              "unit": "hours"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-settings",
+      "name": "Set feed, chat and title filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const settings = {\n  feedUrl: \"\",\n  chatId: \"\",\n  titleIncludes: \"\",\n  initialAfter: \"2021-06-01T00:00:00.000Z\",\n  prefix: \"💹 #日幣匯率 \",\n};\nif (\n  !/^https?:\\/\\/[^\\s]+$/i.test(settings.feedUrl) ||\n  !/^-?[1-9]\\d*$/.test(settings.chatId) ||\n  !Number.isFinite(Date.parse(settings.initialAfter)) ||\n  typeof settings.titleIncludes !== \"string\" ||\n  typeof settings.prefix !== \"string\"\n)\n  throw Error(\"Set a feed URL, numeric Telegram chat ID, and a valid cutoff.\");\nreturn [{ json: settings }];\n"
+      }
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-read",
+      "name": "Read the RSS or Atom feed",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.feedUrl }}",
+        "options": {
+          "ignoreSSL": false
+        }
+      }
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-notices",
+      "name": "Prepare matching notices",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function prepareNotices(entries, settings) {\n  const notices = [];\n  for (const { title, isoDate, link } of entries) {\n    const at = Date.parse(isoDate);\n    if (\n      !Number.isFinite(at) ||\n      typeof title !== \"string\" ||\n      !title.trim() ||\n      !title.includes(settings.titleIncludes) ||\n      typeof link !== \"string\" ||\n      !/^https?:\\/\\/[^\\s]+$/i.test(link)\n    )\n      continue;\n    notices.push({ at: new Date(at).toISOString(), title, link });\n  }\n  return notices.sort((a, b) => a.at.localeCompare(b.at));\n}\nconst notices = prepareNotices(\n  $input.all().map((item) => item.json),\n  $(\"Set feed, chat and title filter\").first().json,\n);\nreturn notices.length ? [{ json: { notices } }] : [];\n"
+      }
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-state",
+      "name": "Read the saved checkpoint",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_RSS_NOTICE_CHECKPOINT_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "stream",
+              "condition": "eq",
+              "keyValue": "primary"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 2
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-next",
+      "name": "Choose the next unsent notice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function chooseNotice(rows, notices, settings, execution) {\n  if (rows.length !== 1 || !Number.isSafeInteger(rows[0].id) || rows[0].stream !== \"primary\") {\n    throw new Error(\"Create one primary checkpoint row and select it in all checkpoint steps.\");\n  }\n  const { id, cursor, pending } = rows[0];\n  if (typeof cursor !== \"string\" || typeof pending !== \"string\") {\n    throw new Error(\"The checkpoint cursor and pending cells must be JSON strings.\");\n  }\n  let seen, hold;\n  try {\n    seen = JSON.parse(cursor);\n    hold = JSON.parse(pending);\n  } catch {\n    throw new Error(\"The checkpoint cells contain invalid JSON.\");\n  }\n  if (\n    !seen ||\n    typeof seen !== \"object\" ||\n    Array.isArray(seen) ||\n    !hold ||\n    typeof hold !== \"object\" ||\n    Array.isArray(hold)\n  ) {\n    throw new Error(\"The checkpoint cells must be JSON objects.\");\n  }\n  if (Object.keys(hold).length) {\n    throw new Error(\n      \"A Telegram delivery is pending. Check the checkpoint row and the Telegram chat before resuming.\",\n    );\n  }\n  const initialized = Object.keys(seen).length > 0;\n  if (\n    initialized &&\n    (seen.feedUrl !== settings.feedUrl ||\n      seen.chatId !== settings.chatId ||\n      typeof seen.at !== \"string\" ||\n      !Number.isFinite(Date.parse(seen.at)) ||\n      !Array.isArray(seen.links) ||\n      !seen.links.every((link) => typeof link === \"string\"))\n  ) {\n    throw new Error(\"Use a fresh checkpoint for a different feed or Telegram chat.\");\n  }\n  const floor = new Date(settings.initialAfter).toISOString();\n  const next = notices.find(\n    (item) =>\n      item.at > floor &&\n      (!initialized ||\n        item.at > seen.at ||\n        (item.at === seen.at && !seen.links.includes(item.link))),\n  );\n  if (!next) return undefined;\n  const text = settings.prefix + next.title + \"\\n\\n\" + next.link;\n  if (text.length > 4096) throw new Error(\"The next Telegram notice exceeds 4096 characters.\");\n  if (typeof execution !== \"string\" || !execution)\n    throw new Error(\"The current execution ID is unavailable.\");\n  const nextCursor = {\n    feedUrl: settings.feedUrl,\n    chatId: settings.chatId,\n    at: next.at,\n    links: initialized && seen.at === next.at ? [...seen.links, next.link] : [next.link],\n  };\n  const reservation = JSON.stringify({ execution, ...next, text, nextCursor });\n  const escaped = text.replaceAll(\"&\", \"&amp;\").replaceAll(\"<\", \"&lt;\").replaceAll(\">\", \"&gt;\");\n  return {\n    id,\n    cursor,\n    pending,\n    reservation,\n    nextCursor: JSON.stringify(nextCursor),\n    chatId: settings.chatId,\n    text,\n    escaped,\n  };\n}\nconst candidate = chooseNotice(\n  $input.all().map((item) => item.json),\n  $(\"Prepare matching notices\").first().json.notices,\n  $(\"Set feed, chat and title filter\").first().json,\n  String($execution.id ?? \"\"),\n);\nreturn candidate ? [{ json: candidate }] : [];\n"
+      }
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-reserve",
+      "name": "Reserve the chosen notice",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_RSS_NOTICE_CHECKPOINT_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.id }}"
+            },
+            {
+              "keyName": "stream",
+              "condition": "eq",
+              "keyValue": "primary"
+            },
+            {
+              "keyName": "cursor",
+              "condition": "eq",
+              "keyValue": "={{ $json.cursor }}"
+            },
+            {
+              "keyName": "pending",
+              "condition": "eq",
+              "keyValue": "={{ $json.pending }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "pending": "={{ $json.reservation }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-owned",
+      "name": "Verify the reservation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const attempt = $(\"Choose the next unsent notice\").all(0, $runIndex)[0].json;\nconst row = $input.first().json;\nif (row.id !== attempt.id || row.cursor !== attempt.cursor || row.pending !== attempt.reservation) {\n  throw Error(\"The checkpoint changed before this execution could reserve the notice.\");\n}\nreturn [{ json: attempt }];\n"
+      }
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-send",
+      "name": "Send the title and link",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.escaped }}",
+        "replyMarkup": "none",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false,
+          "disable_web_page_preview": false
+        }
+      }
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-receipt",
+      "name": "Verify the Telegram receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function confirmTelegram(response, attempt) {\n  const msg = response?.result;\n  if (\n    response?.ok !== true ||\n    !Number.isSafeInteger(msg?.message_id) ||\n    msg.message_id < 1 ||\n    String(msg.chat?.id) !== attempt.chatId ||\n    msg.text !== attempt.text\n  ) {\n    throw new Error(\n      \"Telegram did not confirm this notice in the selected chat. The reservation is still pending.\",\n    );\n  }\n  return attempt;\n}\nreturn [\n  {\n    json: confirmTelegram(\n      $input.first().json,\n      $(\"Verify the reservation\").all(0, $runIndex)[0].json,\n    ),\n  },\n];\n"
+      }
+    },
+    {
+      "id": "send-rss-title-matches-to-telegram-commit",
+      "name": "Save the confirmed checkpoint",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_RSS_NOTICE_CHECKPOINT_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.id }}"
+            },
+            {
+              "keyName": "stream",
+              "condition": "eq",
+              "keyValue": "primary"
+            },
+            {
+              "keyName": "cursor",
+              "condition": "eq",
+              "keyValue": "={{ $json.cursor }}"
+            },
+            {
+              "keyName": "pending",
+              "condition": "eq",
+              "keyValue": "={{ $json.reservation }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "cursor": "={{ $json.nextCursor }}",
+            "pending": "{}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "alwaysOutputData": true
+    }
+  ],
+  "connections": {
+    "Check the feed hourly": {
+      "main": [
+        [
+          {
+            "node": "Set feed, chat and title filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set feed, chat and title filter": {
+      "main": [
+        [
+          {
+            "node": "Read the RSS or Atom feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the RSS or Atom feed": {
+      "main": [
+        [
+          {
+            "node": "Prepare matching notices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare matching notices": {
+      "main": [
+        [
+          {
+            "node": "Read the saved checkpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the saved checkpoint": {
+      "main": [
+        [
+          {
+            "node": "Choose the next unsent notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose the next unsent notice": {
+      "main": [
+        [
+          {
+            "node": "Reserve the chosen notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve the chosen notice": {
+      "main": [
+        [
+          {
+            "node": "Verify the reservation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the reservation": {
+      "main": [
+        [
+          {
+            "node": "Send the title and link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send the title and link": {
+      "main": [
+        [
+          {
+            "node": "Verify the Telegram receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify the Telegram receipt": {
+      "main": [
+        [
+          {
+            "node": "Save the confirmed checkpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the confirmed checkpoint": {
+      "main": [
+        [
+          {
+            "node": "Choose the next unsent notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "timezone": "Asia/Taipei",
+    "executionOrder": "v1",
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}
