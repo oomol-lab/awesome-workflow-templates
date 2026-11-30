@@ -1,0 +1,783 @@
+{
+  "name": "Welcome Captured Leads",
+  "nodes": [
+    {
+      "id": "welcome-captured-leads-hook",
+      "name": "Receive a lead submission",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-capture",
+        "responseMode": "responseNode",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "position": [
+        0,
+        160
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-admit",
+      "name": "Validate and reserve the lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function prepareLead(body, settings) {\n  const reject = (status, error) => ({ status, response: { error }, lead: null });\n  if (\n    !settings.enabled ||\n    !/^https:\\/\\/[a-z0-9.-]+(?:\\/[-a-z0-9._~/]+)?$/i.test(settings.crmSite) ||\n    /\\.invalid(?:\\/|$)/i.test(settings.crmSite) ||\n    !Number.isSafeInteger(settings.newLeadTagId) ||\n    settings.newLeadTagId < 1 ||\n    !Number.isSafeInteger(settings.customerTagId) ||\n    settings.customerTagId < 1 ||\n    settings.customerTagId === settings.newLeadTagId ||\n    !/^[A-Za-z0-9_-]+$/.test(settings.spreadsheetId) ||\n    !/^[a-z0-9_]+$/.test(settings.templateName) ||\n    !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(settings.templateLanguage) ||\n    !settings.businessName.trim() ||\n    /[\\r\\n]/.test(settings.businessName)\n  ) {\n    return reject(503, \"Set up lead capture before enabling it.\");\n  }\n  const { submission_id, name, email, phone, email_opt_in, whatsapp_opt_in } = body ?? {};\n  if (\n    typeof submission_id !== \"string\" ||\n    !/^[A-Za-z0-9_-]{1,100}$/.test(submission_id) ||\n    typeof name !== \"string\" ||\n    !name.trim() ||\n    name.length > 120 ||\n    /[\\u0000-\\u001f\\u007f]/.test(name) ||\n    typeof email !== \"string\" ||\n    email.length > 254 ||\n    !/^[A-Za-z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$/.test(email) ||\n    typeof phone !== \"string\" ||\n    !/^\\+[1-9][0-9]{7,14}$/.test(phone) ||\n    email_opt_in !== true ||\n    whatsapp_opt_in !== true\n  ) {\n    return reject(\n      400,\n      \"Send one lead with a submission ID, name, email, E.164 phone and both opt-ins.\",\n    );\n  }\n  const contactEmail = email.toLowerCase();\n  const displayName = name.trim();\n  return {\n    status: 202,\n    response: { accepted: true, submission_id },\n    lead: { key: submission_id, email: contactEmail, name: displayName, phone },\n  };\n}\n\nconst settings = {\n  enabled: false,\n  crmSite: \"https://crm.example.invalid\",\n  newLeadTagId: 0,\n  customerTagId: 0,\n  spreadsheetId: \"\",\n  templateName: \"\",\n  templateLanguage: \"en_US\",\n  businessName: \"Your business\",\n  fromEmail: \"\",\n};\nconst configuredSender = /^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$/.test(settings.fromEmail);\nconst decision = prepareLead(settings.enabled && configuredSender ? $json.body : null, {\n  ...settings,\n  enabled: settings.enabled && configuredSender,\n});\nreturn { json: { ...decision, settings, work: false } };\n"
+      },
+      "position": [
+        215,
+        160
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-valid",
+      "name": "Valid lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.lead }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        430,
+        160
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-prior",
+      "name": "Find the submission reservation",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_LEAD_RESERVATIONS_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "submission_id",
+              "condition": "eq",
+              "keyValue": "={{ $(\"Validate and reserve the lead\").first().json.lead.key }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "position": [
+        645,
+        160
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "welcome-captured-leads-fresh",
+      "name": "Submission ID available?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ !$json.submission_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        860,
+        160
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-reserve",
+      "name": "Reserve the submission ID",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_LEAD_RESERVATIONS_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "submission_id": "={{ $(\"Validate and reserve the lead\").first().json.lead.key }}",
+            "status": "reserved"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "position": [
+        1075,
+        160
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-accepted",
+      "name": "Confirm the reservation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const decision = $(\"Validate and reserve the lead\").first().json;\nif ($json.submission_id !== decision.lead.key) throw new Error(\"Could not reserve the submission.\");\nreturn { json: { ...decision, work: true } };\n"
+      },
+      "position": [
+        1290,
+        160
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-duplicate",
+      "name": "Acknowledge a duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const decision = $(\"Validate and reserve the lead\").first().json;\nreturn { json: { ...decision, work: false, response: { ...decision.response, duplicate: true } } };\n"
+      },
+      "position": [
+        0,
+        310
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-ack",
+      "name": "Acknowledge the submission",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "position": [
+        215,
+        310
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-work",
+      "name": "Process a new submission?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.work }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        430,
+        310
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-plan",
+      "name": "Prepare the lead requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function leadRequests(lead, settings) {\n  return {\n    crmUrl: settings.crmSite.replace(/\\/$/, \"\") + \"/wp-json/fluent-crm/v2/subscribers\",\n    contact: { email: lead.email, first_name: lead.name, tags: [settings.newLeadTagId] },\n    values: [[lead.key, lead.name, lead.email, lead.phone]],\n    subject: \"Welcome to \" + settings.businessName.trim(),\n    text:\n      \"Hi \" +\n      lead.name +\n      \",\\n\\nThanks for signing up with \" +\n      settings.businessName.trim() +\n      \". We’re glad you’re here.\",\n    to: [lead.email],\n    whatsapp: {\n      phone: lead.phone,\n      template: {\n        name: settings.templateName,\n        language: { code: settings.templateLanguage },\n        components: [{ type: \"body\", parameters: [{ type: \"text\", text: lead.name }] }],\n      },\n    },\n  };\n}\nreturn { json: leadRequests($json.lead, $json.settings) };\n"
+      },
+      "position": [
+        645,
+        310
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-sheet",
+      "name": "Append the lead backup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\" + $(\"Validate and reserve the lead\").first().json.settings.spreadsheetId + \"/values/Leads!A%3AD:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS&includeValuesInResponse=true&responseValueRenderOption=UNFORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({values:$(\"Prepare the lead requests\").first().json.values}) }}",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        860,
+        310
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-backup",
+      "name": "Confirm the backup row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const backup = $json.body;\nif (\n  backup?.spreadsheetId !==\n    $(\"Validate and reserve the lead\").first().json.settings.spreadsheetId ||\n  backup.updates?.updatedRows !== 1 ||\n  JSON.stringify(backup.updates?.updatedData?.values) !==\n    JSON.stringify($(\"Prepare the lead requests\").first().json.values)\n) {\n  throw new Error(\"Google Sheets did not confirm the expected lead row.\");\n}\nreturn { json: { backedUp: true } };\n"
+      },
+      "position": [
+        1075,
+        310
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-crm",
+      "name": "Create the FluentCRM contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $(\"Prepare the lead requests\").first().json.crmUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($(\"Prepare the lead requests\").first().json.contact) }}",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        1290,
+        310
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-identity",
+      "name": "Confirm the new contact",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function confirmContact(response, lead, expectedId, tagId) {\n  const contact = response?.contact;\n  if (\n    !Number.isSafeInteger(contact?.id) ||\n    contact.id < 1 ||\n    typeof contact.email !== \"string\" ||\n    contact.email.toLowerCase() !== lead.email ||\n    (expectedId !== null && contact.id !== expectedId) ||\n    !Array.isArray(contact.tags) ||\n    !contact.tags.some((tag) => tag?.id === tagId)\n  ) {\n    throw new Error(\"FluentCRM did not confirm the expected contact and tag.\");\n  }\n  return contact.id;\n}\nconst id = confirmContact(\n  $json.body,\n  $(\"Validate and reserve the lead\").first().json.lead,\n  null,\n  $(\"Validate and reserve the lead\").first().json.settings.newLeadTagId,\n);\nreturn {\n  json: {\n    id,\n    url: $(\"Prepare the lead requests\").first().json.crmUrl + \"/\" + id,\n    body: {\n      subscriber: {\n        attach_tags: [$(\"Validate and reserve the lead\").first().json.settings.customerTagId],\n      },\n    },\n  },\n};\n"
+      },
+      "position": [
+        0,
+        460
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-email",
+      "name": "Send the welcome email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "={{ $(\"Validate and reserve the lead\").first().json.settings.fromEmail }}",
+        "toEmail": "={{ $(\"Validate and reserve the lead\").first().json.lead.email }}",
+        "subject": "={{ $(\"Prepare the lead requests\").first().json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $(\"Prepare the lead requests\").first().json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "position": [
+        215,
+        460
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-smtp",
+      "name": "Verify SMTP accepted the email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function confirmSmtp(receipt, lead) {\n  if (\n    typeof receipt?.messageId !== \"string\" ||\n    !receipt.messageId ||\n    !Array.isArray(receipt.accepted) ||\n    receipt.accepted.length !== 1 ||\n    typeof receipt.accepted[0] !== \"string\" ||\n    receipt.accepted[0].toLowerCase() !== lead.email ||\n    !Array.isArray(receipt.rejected) ||\n    receipt.rejected.length !== 0\n  ) {\n    throw new Error(\"SMTP did not confirm acceptance for the lead.\");\n  }\n  return receipt.messageId;\n}\nreturn {\n  json: { messageId: confirmSmtp($json, $(\"Validate and reserve the lead\").first().json.lead) },\n};\n"
+      },
+      "position": [
+        430,
+        460
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-whatsapp",
+      "name": "Send the Whinta welcome template",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://app.whinta.com/api/send/template",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($(\"Prepare the lead requests\").first().json.whatsapp) }}",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        645,
+        460
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-whinta",
+      "name": "Confirm Whinta accepted the message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function confirmWhatsApp(response, lead) {\n  const messages = response?.data?.messages;\n  const message = messages?.[0];\n  const contacts = response?.data?.contacts;\n  if (\n    response?.statusCode !== 200 ||\n    !Array.isArray(messages) ||\n    messages.length !== 1 ||\n    typeof message?.id !== \"string\" ||\n    !message.id.trim() ||\n    (message.message_status !== undefined && message.message_status !== \"accepted\") ||\n    (contacts !== undefined &&\n      (!Array.isArray(contacts) ||\n        contacts.length !== 1 ||\n        String(contacts[0]?.input ?? \"\").replace(/^\\+/, \"\") !== lead.phone.slice(1)))\n  ) {\n    throw new Error(\"Whinta did not confirm acceptance for the lead.\");\n  }\n  return message.id;\n}\nreturn {\n  json: {\n    messageId: confirmWhatsApp($json.body, $(\"Validate and reserve the lead\").first().json.lead),\n  },\n};\n"
+      },
+      "position": [
+        860,
+        460
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-tag",
+      "name": "Attach the Customer tag",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $(\"Confirm the new contact\").first().json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($(\"Confirm the new contact\").first().json.body) }}",
+        "options": {
+          "timeout": 25000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        1075,
+        460
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-done",
+      "name": "Record the completed onboarding",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function confirmContact(response, lead, expectedId, tagId) {\n  const contact = response?.contact;\n  if (\n    !Number.isSafeInteger(contact?.id) ||\n    contact.id < 1 ||\n    typeof contact.email !== \"string\" ||\n    contact.email.toLowerCase() !== lead.email ||\n    (expectedId !== null && contact.id !== expectedId) ||\n    !Array.isArray(contact.tags) ||\n    !contact.tags.some((tag) => tag?.id === tagId)\n  ) {\n    throw new Error(\"FluentCRM did not confirm the expected contact and tag.\");\n  }\n  return contact.id;\n}\nconst id = confirmContact(\n  $json.body,\n  $(\"Validate and reserve the lead\").first().json.lead,\n  $(\"Confirm the new contact\").first().json.id,\n  $(\"Validate and reserve the lead\").first().json.settings.customerTagId,\n);\nreturn {\n  json: {\n    id,\n    emailMessageId: $(\"Verify SMTP accepted the email\").first().json.messageId,\n    whatsappMessageId: $(\"Confirm Whinta accepted the message\").first().json.messageId,\n  },\n};\n"
+      },
+      "position": [
+        1290,
+        460
+      ]
+    },
+    {
+      "id": "welcome-captured-leads-complete",
+      "name": "Mark the submission complete",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        1290,
+        620
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_LEAD_RESERVATIONS_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "submission_id",
+              "condition": "eq",
+              "keyValue": "={{ $(\"Validate and reserve the lead\").first().json.lead.key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "completed"
+          },
+          "schema": []
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Receive a lead submission": {
+      "main": [
+        [
+          {
+            "node": "Validate and reserve the lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and reserve the lead": {
+      "main": [
+        [
+          {
+            "node": "Valid lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid lead?": {
+      "main": [
+        [
+          {
+            "node": "Find the submission reservation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge the submission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the submission reservation": {
+      "main": [
+        [
+          {
+            "node": "Submission ID available?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submission ID available?": {
+      "main": [
+        [
+          {
+            "node": "Reserve the submission ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge a duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve the submission ID": {
+      "main": [
+        [
+          {
+            "node": "Confirm the reservation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the reservation": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the submission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge a duplicate": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge the submission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge the submission": {
+      "main": [
+        [
+          {
+            "node": "Process a new submission?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process a new submission?": {
+      "main": [
+        [
+          {
+            "node": "Prepare the lead requests",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Prepare the lead requests": {
+      "main": [
+        [
+          {
+            "node": "Append the lead backup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append the lead backup": {
+      "main": [
+        [
+          {
+            "node": "Confirm the backup row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the backup row": {
+      "main": [
+        [
+          {
+            "node": "Create the FluentCRM contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create the FluentCRM contact": {
+      "main": [
+        [
+          {
+            "node": "Confirm the new contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the new contact": {
+      "main": [
+        [
+          {
+            "node": "Send the welcome email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send the welcome email": {
+      "main": [
+        [
+          {
+            "node": "Verify SMTP accepted the email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify SMTP accepted the email": {
+      "main": [
+        [
+          {
+            "node": "Send the Whinta welcome template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send the Whinta welcome template": {
+      "main": [
+        [
+          {
+            "node": "Confirm Whinta accepted the message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm Whinta accepted the message": {
+      "main": [
+        [
+          {
+            "node": "Attach the Customer tag",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach the Customer tag": {
+      "main": [
+        [
+          {
+            "node": "Record the completed onboarding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record the completed onboarding": {
+      "main": [
+        [
+          {
+            "node": "Mark the submission complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}
