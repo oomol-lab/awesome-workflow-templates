@@ -1013,6 +1013,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Summarize GitHub Releases in Slack](workflows/summarize-github-release-feeds-in-slack/) - Read the first release in each configured GitHub Atom feed and post a categorized Chinese summary in Slack.
 - [Index Public API Documentation](workflows/index-public-api-documentation/) - Find one service’s public REST API documentation and index the relevant passages in Qdrant.
 - [Extract Documented API Operations](workflows/extract-documented-api-operations/) - Find documented REST operations in Qdrant and append their methods, paths, and source links to Google Sheets.
+- [Run API Schema Queue in Google Sheets](workflows/run-api-schema-queue-in-google-sheets/) - Run documentation research, operation extraction, and schema export for queued services in Google Sheets.
 
 ## Communication
 

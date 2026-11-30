@@ -1,0 +1,739 @@
+{
+  "name": "Run API Schema Queue in Google Sheets",
+  "nodes": [
+    {
+      "id": "run-api-schema-queue-in-google-sheets-start",
+      "name": "Run the API schema queue",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-settings",
+      "name": "Set the queue spreadsheet",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function coordinatorSettings(spreadsheetId, tab, collection) {\n  if (\n    typeof spreadsheetId !== \"string\" ||\n    !/^[\\w-]{10,}$/.test(spreadsheetId) ||\n    spreadsheetId === \"YOUR_SPREADSHEET_ID\" ||\n    typeof tab !== \"string\" ||\n    !tab.trim() ||\n    tab.length > 100 ||\n    /[\\r\\n\\x00-\\x1f]/.test(tab) ||\n    typeof collection !== \"string\" ||\n    !/^[\\w-]{1,100}$/.test(collection)\n  ) {\n    throw Error(\"Set the queue spreadsheet ID, tab and documentation collection.\");\n  }\n  const sheet = \"'\" + tab.replaceAll(\"'\", \"''\") + \"'!\";\n  return { spreadsheetId, tab, collection, sheet, range: sheet + \"A:AZ\" };\n}\n\nconst settings = {\n  spreadsheetId: \"YOUR_SPREADSHEET_ID\",\n  tab: \"Sheet1\",\n  collection: \"api_schema_crawler_and_extractor\",\n};\nreturn [{ json: coordinatorSettings(settings.spreadsheetId, settings.tab, settings.collection) }];\n"
+      },
+      "position": [
+        210,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-read",
+      "name": "Read the service queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\" + encodeURIComponent($json.spreadsheetId) + \"/values/\" + encodeURIComponent($json.range) + \"?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        420,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-jobs",
+      "name": "Plan jobs in stage order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function coordinatorJobs(values, settings) {\n  const headers = values?.[0];\n  const required = [\n    \"Service\",\n    \"Website\",\n    \"Stage 1 - Research\",\n    \"Stage 2 - Extraction\",\n    \"Stage 3 - Output File\",\n    \"Output Destination\",\n  ];\n  if (\n    !Array.isArray(headers) ||\n    required.some((name) => headers.filter((header) => header === name).length !== 1)\n  ) {\n    throw Error(\n      \"The queue requires one of each of its six named column headers in row 1 within A:AZ.\",\n    );\n  }\n  const columns = required.map((name) => headers.indexOf(name));\n  const rows = values.slice(1).flatMap((cells, index) => {\n    const service = cells[columns[0]] ?? \"\",\n      website = cells[columns[1]] ?? \"\";\n    return service !== \"\" || website !== \"\" ? [{ row: index + 2, service, website }] : [];\n  });\n  return [\"research\", \"extract\", \"generate\"].flatMap((eventType, phase) =>\n    rows.map((row) => ({\n      ...row,\n      phase,\n      eventType,\n      columns,\n      range: settings.sheet + \"A\" + row.row + \":AZ\" + row.row,\n    })),\n  );\n}\n\nconst reply = $input.first().json,\n  settings = $(\"Set the queue spreadsheet\").first().json;\nif (reply.statusCode !== 200) throw Error(\"Cannot list the service queue.\");\nreturn coordinatorJobs(reply.body?.values, settings).map((job) => ({\n  json: { job, settings },\n  pairedItem: { item: 0 },\n}));\n"
+      },
+      "position": [
+        630,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-loop",
+      "name": "Process one queue job",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "position": [
+        840,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-verify",
+      "name": "Read the current queue row",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\" + encodeURIComponent($json.settings.spreadsheetId) + \"/values/\" + encodeURIComponent($json.job.range) + \"?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        1050,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-check",
+      "name": "Check the row and stage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function coordinatorSameRange(actual, expected, settings) {\n  if (\n    typeof actual !== \"string\" ||\n    typeof expected !== \"string\" ||\n    !expected.startsWith(settings.sheet)\n  )\n    return false;\n  const suffix = expected.slice(settings.sheet.length);\n  return [settings.sheet, settings.tab + \"!\"].some(\n    (prefix) =>\n      actual === prefix + suffix ||\n      (!suffix.includes(\":\") && actual === prefix + suffix + \":\" + suffix),\n  );\n}\n\nfunction coordinatorCheck(valueRange, settings, job, target, coordinatorSameRange) {\n  if (!coordinatorSameRange(valueRange?.range, job.range, settings))\n    throw Error(\"Google Sheets returned the wrong queue row range.\");\n  const cells = valueRange.values?.[0];\n  if (\n    !Array.isArray(cells) ||\n    (cells[job.columns[0]] ?? \"\") !== job.service ||\n    (cells[job.columns[1]] ?? \"\") !== job.website\n  ) {\n    throw Error(\n      \"The service or website at queue row \" +\n        job.row +\n        \" changed. Review the queue before continuing.\",\n    );\n  }\n  const stage = job.columns.slice(2, 5).map((index) => cells[index] ?? \"\");\n  if (stage[job.phase] === target && stage.slice(0, job.phase).every((value) => value === \"ok\"))\n    return true;\n  if (target === \"pending\")\n    throw Error(\n      \"The queued stage changed while its worker ran. Review row \" +\n        job.row +\n        \" before continuing.\",\n    );\n  return false;\n}\n\nfunction coordinatorColumn(index) {\n  let name = \"\";\n  for (let number = index + 1; number > 0; number = Math.floor((number - 1) / 26)) {\n    name = String.fromCharCode(65 + ((number - 1) % 26)) + name;\n  }\n  return name;\n}\n\nfunction coordinatorUpdate(settings, job, outcome, coordinatorColumn) {\n  const data = [\n    {\n      range: settings.sheet + coordinatorColumn(job.columns[2 + job.phase]) + job.row,\n      majorDimension: \"ROWS\",\n      values: [[outcome.status]],\n    },\n  ];\n  if (job.phase === 2 && outcome.status === \"ok\") {\n    data.push({\n      range: settings.sheet + coordinatorColumn(job.columns[5]) + job.row,\n      majorDimension: \"ROWS\",\n      values: [[outcome.filename]],\n    });\n  }\n  return data;\n}\n\nfunction coordinatorConfirm(receipt, settings, data, coordinatorSameRange) {\n  if (\n    receipt?.spreadsheetId !== settings.spreadsheetId ||\n    receipt.totalUpdatedCells !== data.length ||\n    !Array.isArray(receipt.responses) ||\n    receipt.responses.length !== data.length ||\n    !data.every((item, i) => {\n      const response = receipt.responses[i];\n      return (\n        response?.updatedCells === 1 &&\n        coordinatorSameRange(response.updatedRange, item.range, settings) &&\n        response.updatedData?.values?.[0]?.[0] === item.values[0][0]\n      );\n    })\n  ) {\n    throw Error(\n      \"Google Sheets did not confirm the exact queue update. Inspect the affected row before rerunning.\",\n    );\n  }\n}\n\nconst source = $(\"Process one queue job\").all(1, $runIndex)[0]?.json;\nif (!source) throw Error(\"The current sheet row lost its queue job association.\");\nconst { settings, job } = source,\n  reply = $input.first().json;\nif (reply.statusCode !== 200) throw Error(\"Cannot re-read the current queue row.\");\nconst eligible = coordinatorCheck(reply.body, settings, job, \"\", coordinatorSameRange);\nreturn [\n  {\n    json: {\n      settings,\n      job,\n      eligible,\n      data: eligible\n        ? coordinatorUpdate(settings, job, { status: \"pending\" }, coordinatorColumn)\n        : [],\n    },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        1260,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-reserved",
+      "name": "Was the row reserved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.eligible }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1470,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-pending",
+      "name": "Mark the stage pending",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\" + encodeURIComponent($json.settings.spreadsheetId) + \"/values:batchUpdate\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {valueInputOption:\"RAW\",includeValuesInResponse:true,responseValueRenderOption:\"UNFORMATTED_VALUE\",data:$json.data} }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        1680,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-dispatch",
+      "name": "Confirm pending and prepare the event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function coordinatorSameRange(actual, expected, settings) {\n  if (\n    typeof actual !== \"string\" ||\n    typeof expected !== \"string\" ||\n    !expected.startsWith(settings.sheet)\n  )\n    return false;\n  const suffix = expected.slice(settings.sheet.length);\n  return [settings.sheet, settings.tab + \"!\"].some(\n    (prefix) =>\n      actual === prefix + suffix ||\n      (!suffix.includes(\":\") && actual === prefix + suffix + \":\" + suffix),\n  );\n}\n\nfunction coordinatorConfirm(receipt, settings, data, coordinatorSameRange) {\n  if (\n    receipt?.spreadsheetId !== settings.spreadsheetId ||\n    receipt.totalUpdatedCells !== data.length ||\n    !Array.isArray(receipt.responses) ||\n    receipt.responses.length !== data.length ||\n    !data.every((item, i) => {\n      const response = receipt.responses[i];\n      return (\n        response?.updatedCells === 1 &&\n        coordinatorSameRange(response.updatedRange, item.range, settings) &&\n        response.updatedData?.values?.[0]?.[0] === item.values[0][0]\n      );\n    })\n  ) {\n    throw Error(\n      \"Google Sheets did not confirm the exact queue update. Inspect the affected row before rerunning.\",\n    );\n  }\n}\n\nfunction coordinatorEvent(settings, job) {\n  return {\n    eventType: job.eventType,\n    createdAt: new Date().toISOString(),\n    data: {\n      row_number: job.row,\n      service: job.service,\n      url: job.website,\n      collection: settings.collection,\n    },\n  };\n}\nconst reply = $input.first().json;\nif (reply.statusCode !== 200) throw Error(\"Google Sheets did not confirm the queue update.\");\nconst { settings, job, data } = $(\"Check the row and stage\").item.json;\ncoordinatorConfirm(reply.body, settings, data, coordinatorSameRange);\nreturn [{ json: coordinatorEvent(settings, job), pairedItem: { item: 0 } }];\n"
+      },
+      "position": [
+        1890,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-researchGate",
+      "name": "Is this a research job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.eventType === \"research\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        2100,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-extractGate",
+      "name": "Is this an extraction job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.eventType === \"extract\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        2310,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-research",
+      "name": "Run documentation research",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_RESEARCH_WORKFLOW_ID"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "schema": []
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "position": [
+        2520,
+        205
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-extract",
+      "name": "Run operations extraction",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXTRACT_WORKFLOW_ID"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "schema": []
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "position": [
+        2730,
+        205
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-generate",
+      "name": "Run the schema export",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GENERATE_WORKFLOW_ID"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "schema": []
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "position": [
+        2940,
+        205
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-outcome",
+      "name": "Prepare the stage result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function coordinatorOutcome(job, result) {\n  if (job.phase === 2) {\n    const file = result?.response;\n    return result?.exported === true &&\n      typeof file?.id === \"string\" &&\n      !!file.id.trim() &&\n      typeof file.filename === \"string\" &&\n      !!file.filename.trim() &&\n      file.filename.length <= 500\n      ? { status: \"ok\", filename: file.filename }\n      : { status: \"error\" };\n  }\n  const statuses =\n    job.phase === 0\n      ? [\"ok\", \"no web results\", \"web scraping error\", \"no api docs in web results\"]\n      : [\"ok\", \"no api operations found\"];\n  return { status: statuses.includes(result?.response) ? result.response : \"error\" };\n}\n\nconst { settings, job } = $(\"Check the row and stage\").item.json;\nconst output = $input.all();\nreturn [\n  {\n    json: {\n      settings,\n      job,\n      outcome: coordinatorOutcome(job, output.length === 1 ? output[0].json : null),\n    },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        3150,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-verifyResult",
+      "name": "Re-read the reserved row",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\" + encodeURIComponent($json.settings.spreadsheetId) + \"/values/\" + encodeURIComponent($json.job.range) + \"?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        3360,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-confirmRow",
+      "name": "Check the reserved row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function coordinatorSameRange(actual, expected, settings) {\n  if (\n    typeof actual !== \"string\" ||\n    typeof expected !== \"string\" ||\n    !expected.startsWith(settings.sheet)\n  )\n    return false;\n  const suffix = expected.slice(settings.sheet.length);\n  return [settings.sheet, settings.tab + \"!\"].some(\n    (prefix) =>\n      actual === prefix + suffix ||\n      (!suffix.includes(\":\") && actual === prefix + suffix + \":\" + suffix),\n  );\n}\n\nfunction coordinatorCheck(valueRange, settings, job, target, coordinatorSameRange) {\n  if (!coordinatorSameRange(valueRange?.range, job.range, settings))\n    throw Error(\"Google Sheets returned the wrong queue row range.\");\n  const cells = valueRange.values?.[0];\n  if (\n    !Array.isArray(cells) ||\n    (cells[job.columns[0]] ?? \"\") !== job.service ||\n    (cells[job.columns[1]] ?? \"\") !== job.website\n  ) {\n    throw Error(\n      \"The service or website at queue row \" +\n        job.row +\n        \" changed. Review the queue before continuing.\",\n    );\n  }\n  const stage = job.columns.slice(2, 5).map((index) => cells[index] ?? \"\");\n  if (stage[job.phase] === target && stage.slice(0, job.phase).every((value) => value === \"ok\"))\n    return true;\n  if (target === \"pending\")\n    throw Error(\n      \"The queued stage changed while its worker ran. Review row \" +\n        job.row +\n        \" before continuing.\",\n    );\n  return false;\n}\n\nfunction coordinatorColumn(index) {\n  let name = \"\";\n  for (let number = index + 1; number > 0; number = Math.floor((number - 1) / 26)) {\n    name = String.fromCharCode(65 + ((number - 1) % 26)) + name;\n  }\n  return name;\n}\n\nfunction coordinatorUpdate(settings, job, outcome, coordinatorColumn) {\n  const data = [\n    {\n      range: settings.sheet + coordinatorColumn(job.columns[2 + job.phase]) + job.row,\n      majorDimension: \"ROWS\",\n      values: [[outcome.status]],\n    },\n  ];\n  if (job.phase === 2 && outcome.status === \"ok\") {\n    data.push({\n      range: settings.sheet + coordinatorColumn(job.columns[5]) + job.row,\n      majorDimension: \"ROWS\",\n      values: [[outcome.filename]],\n    });\n  }\n  return data;\n}\n\nfunction coordinatorConfirm(receipt, settings, data, coordinatorSameRange) {\n  if (\n    receipt?.spreadsheetId !== settings.spreadsheetId ||\n    receipt.totalUpdatedCells !== data.length ||\n    !Array.isArray(receipt.responses) ||\n    receipt.responses.length !== data.length ||\n    !data.every((item, i) => {\n      const response = receipt.responses[i];\n      return (\n        response?.updatedCells === 1 &&\n        coordinatorSameRange(response.updatedRange, item.range, settings) &&\n        response.updatedData?.values?.[0]?.[0] === item.values[0][0]\n      );\n    })\n  ) {\n    throw Error(\n      \"Google Sheets did not confirm the exact queue update. Inspect the affected row before rerunning.\",\n    );\n  }\n}\n\nconst { settings, job, outcome } = $(\"Prepare the stage result\").item.json,\n  reply = $input.first().json;\nif (reply.statusCode !== 200) throw Error(\"Cannot re-read the reserved queue row.\");\ncoordinatorCheck(reply.body, settings, job, \"pending\", coordinatorSameRange);\nreturn [\n  {\n    json: { settings, job, data: coordinatorUpdate(settings, job, outcome, coordinatorColumn) },\n    pairedItem: { item: 0 },\n  },\n];\n"
+      },
+      "position": [
+        3570,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-write",
+      "name": "Record the stage status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://sheets.googleapis.com/v4/spreadsheets/\" + encodeURIComponent($json.settings.spreadsheetId) + \"/values:batchUpdate\" }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {valueInputOption:\"RAW\",includeValuesInResponse:true,responseValueRenderOption:\"UNFORMATTED_VALUE\",data:$json.data} }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "position": [
+        3780,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-receipt",
+      "name": "Confirm the queue result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function coordinatorSameRange(actual, expected, settings) {\n  if (\n    typeof actual !== \"string\" ||\n    typeof expected !== \"string\" ||\n    !expected.startsWith(settings.sheet)\n  )\n    return false;\n  const suffix = expected.slice(settings.sheet.length);\n  return [settings.sheet, settings.tab + \"!\"].some(\n    (prefix) =>\n      actual === prefix + suffix ||\n      (!suffix.includes(\":\") && actual === prefix + suffix + \":\" + suffix),\n  );\n}\n\nfunction coordinatorConfirm(receipt, settings, data, coordinatorSameRange) {\n  if (\n    receipt?.spreadsheetId !== settings.spreadsheetId ||\n    receipt.totalUpdatedCells !== data.length ||\n    !Array.isArray(receipt.responses) ||\n    receipt.responses.length !== data.length ||\n    !data.every((item, i) => {\n      const response = receipt.responses[i];\n      return (\n        response?.updatedCells === 1 &&\n        coordinatorSameRange(response.updatedRange, item.range, settings) &&\n        response.updatedData?.values?.[0]?.[0] === item.values[0][0]\n      );\n    })\n  ) {\n    throw Error(\n      \"Google Sheets did not confirm the exact queue update. Inspect the affected row before rerunning.\",\n    );\n  }\n}\nconst reply = $input.first().json;\nif (reply.statusCode !== 200) throw Error(\"Google Sheets did not confirm the queue update.\");\nconst { settings, job, data } = $(\"Check the reserved row\").item.json;\ncoordinatorConfirm(reply.body, settings, data, coordinatorSameRange);\nreturn [{ json: { row: job.row, stage: job.eventType }, pairedItem: { item: 0 } }];\n"
+      },
+      "position": [
+        3990,
+        205
+      ]
+    },
+    {
+      "id": "run-api-schema-queue-in-google-sheets-done",
+      "name": "Finish the queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { completed: true } }];\n"
+      },
+      "position": [
+        4200,
+        205
+      ]
+    }
+  ],
+  "connections": {
+    "Run the API schema queue": {
+      "main": [
+        [
+          {
+            "node": "Set the queue spreadsheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the queue spreadsheet": {
+      "main": [
+        [
+          {
+            "node": "Read the service queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the service queue": {
+      "main": [
+        [
+          {
+            "node": "Plan jobs in stage order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan jobs in stage order": {
+      "main": [
+        [
+          {
+            "node": "Process one queue job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process one queue job": {
+      "main": [
+        [
+          {
+            "node": "Finish the queue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read the current queue row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the current queue row": {
+      "main": [
+        [
+          {
+            "node": "Check the row and stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the row and stage": {
+      "main": [
+        [
+          {
+            "node": "Was the row reserved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Was the row reserved?": {
+      "main": [
+        [
+          {
+            "node": "Mark the stage pending",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Process one queue job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark the stage pending": {
+      "main": [
+        [
+          {
+            "node": "Confirm pending and prepare the event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm pending and prepare the event": {
+      "main": [
+        [
+          {
+            "node": "Is this a research job?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this a research job?": {
+      "main": [
+        [
+          {
+            "node": "Run documentation research",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is this an extraction job?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this an extraction job?": {
+      "main": [
+        [
+          {
+            "node": "Run operations extraction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run the schema export",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run documentation research": {
+      "main": [
+        [
+          {
+            "node": "Prepare the stage result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run operations extraction": {
+      "main": [
+        [
+          {
+            "node": "Prepare the stage result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run the schema export": {
+      "main": [
+        [
+          {
+            "node": "Prepare the stage result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the stage result": {
+      "main": [
+        [
+          {
+            "node": "Re-read the reserved row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Re-read the reserved row": {
+      "main": [
+        [
+          {
+            "node": "Check the reserved row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the reserved row": {
+      "main": [
+        [
+          {
+            "node": "Record the stage status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record the stage status": {
+      "main": [
+        [
+          {
+            "node": "Confirm the queue result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm the queue result": {
+      "main": [
+        [
+          {
+            "node": "Process one queue job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
