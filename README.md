@@ -68,6 +68,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Engineering](#engineering)
 - [Data & Analytics](#data-&-analytics)
 - [Data Operations](#data-operations)
+- [AI & Data](#ai-&-data)
 - [Contribute](#contribute)
 - [Translations](#translations)
 - [Licensing](#licensing)
@@ -1400,6 +1401,10 @@ A growing collection of automation workflows for connecting apps and getting rep
 ## Data Operations
 
 - [Load Google Sheets Book Rows into MySQL](workflows/load-sheet-books-into-mysql/) - Insert book titles and prices from a Google Sheets range into an existing MySQL table each Monday.
+
+## AI & Data
+
+- [Classify Land Use Images with Qdrant](workflows/classify-land-use-images-with-qdrant/) - Classify one image by voting on its nearest labeled neighbors in Qdrant.
 
 ## Contribute
 

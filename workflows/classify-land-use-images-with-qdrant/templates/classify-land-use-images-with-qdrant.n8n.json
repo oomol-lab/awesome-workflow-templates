@@ -1,0 +1,297 @@
+{
+  "name": "Classify Land Use Images with Qdrant",
+  "nodes": [
+    {
+      "id": "classify-land-use-images-with-qdrant-start",
+      "name": "Receive one image query",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        160
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "query",
+              "type": "object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "classify-land-use-images-with-qdrant-setup",
+      "name": "Set the asset host and collection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function imageRequest(query, assetHost, collection) {\n  if (\n    typeof assetHost !== \"string\" ||\n    !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,63}$/i.test(assetHost) ||\n    assetHost.endsWith(\".invalid\") ||\n    typeof collection !== \"string\" ||\n    !/^[A-Za-z0-9_-]{1,128}$/.test(collection)\n  ) {\n    throw new Error(\"Configure the approved asset hostname and Qdrant collection.\");\n  }\n  const imageUrl = query?.imageURL;\n  const host =\n    typeof imageUrl === \"string\" &&\n    /^https:\\/\\/([a-z0-9.-]+)\\/[^\\s\\\\#]{1,4000}$/i.exec(imageUrl)?.[1];\n  if (!host || host.toLowerCase() !== assetHost.toLowerCase()) {\n    throw new Error(\n      \"Pass query.imageURL as a direct HTTPS image URL on the configured asset host.\",\n    );\n  }\n  return {\n    endpoint: \"/collections/\" + encodeURIComponent(collection) + \"/points/query\",\n    body: {\n      inputs: [{ content: [{ type: \"image_url\", image_url: imageUrl }] }],\n      model: \"voyage-multimodal-3\",\n      input_type: \"document\",\n    },\n  };\n}\n\nfunction clusterOrigin(baseUrl) {\n  if (\n    typeof baseUrl !== \"string\" ||\n    !/^https:\\/\\/[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.cloud\\.qdrant\\.io(?::(?:443|6333))?$/i.test(baseUrl)\n  ) {\n    throw new Error(\"Configure the HTTPS REST origin of your Qdrant Cloud cluster.\");\n  }\n  return baseUrl;\n}\nconst queries = $input.all();\nif (queries.length !== 1) throw new Error(\"Call this workflow with one image query.\");\nconst assetHost = \"images.example.invalid\";\nconst collection = \"land-use\";\nconst qdrantOrigin = \"https://YOUR_CLUSTER.cloud.qdrant.io\";\nconst { body, endpoint } = imageRequest(queries[0].json.query, assetHost, collection);\nreturn [{ json: { body, url: clusterOrigin(qdrantOrigin) + endpoint }, pairedItem: { item: 0 } }];\n"
+      }
+    },
+    {
+      "id": "classify-land-use-images-with-qdrant-embed",
+      "name": "Embed this image with Voyage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.voyageai.com/v1/multimodalembeddings",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "classify-land-use-images-with-qdrant-decode",
+      "name": "Check the Voyage embedding",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function voyageVector(response) {\n  const record = response?.data?.[0];\n  const vector = record?.embedding;\n  if (\n    response?.data?.length !== 1 ||\n    record.index !== 0 ||\n    !Array.isArray(vector) ||\n    vector.length !== 1024 ||\n    !vector.every(Number.isFinite)\n  ) {\n    throw new Error(\"Voyage did not return one 1024-dimensional image embedding.\");\n  }\n  return vector;\n}\nreturn {\n  json: {\n    vector: voyageVector($json.body),\n    url: $(\"Set the asset host and collection\").item.json.url,\n    limit: 10,\n  },\n};\n"
+      }
+    },
+    {
+      "id": "classify-land-use-images-with-qdrant-step",
+      "name": "Build the Qdrant query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function knnBody(vector, limit) {\n  return { query: vector, using: \"voyage\", limit, with_payload: true };\n}\nconst { vector, url, limit } = $json;\nreturn { json: { vector, url, limit, body: knnBody(vector, limit) } };\n"
+      }
+    },
+    {
+      "id": "classify-land-use-images-with-qdrant-search",
+      "name": "Read the nearest labeled images",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "classify-land-use-images-with-qdrant-vote",
+      "name": "Count votes by landscape label",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function voteOnPoints(status, data, limit) {\n  const points = data?.result?.points;\n  if (status !== 200 || data.status !== \"ok\" || !Array.isArray(points) || points.length > limit) {\n    throw new Error(\"Qdrant did not return a valid neighbor list.\");\n  }\n  if (points.length === 0) throw new Error(\"The collection returned no labeled neighbors.\");\n  const counts = new Map();\n  for (const point of points) {\n    const label = point?.payload?.landscape_name;\n    if (typeof label !== \"string\" || !label.trim())\n      throw new Error(\"A Qdrant neighbor has no landscape_name label.\");\n    counts.set(label, (counts.get(label) ?? 0) + 1);\n  }\n  // A stable sort preserves Qdrant's nearest-first order between equally frequent labels.\n  const [[label, count], runnerUp] = [...counts].sort((first, second) => second[1] - first[1]);\n  return {\n    class: label,\n    expand: runnerUp?.[1] === count && points.length === limit && limit < 100,\n  };\n}\nconst { vector, url, limit } = $(\"Build the Qdrant query\").item.json;\nconst result = voteOnPoints($json.statusCode, $json.body, limit);\nreturn { json: { ...result, vector, url, limit: result.expand ? limit + 5 : limit } };\n"
+      }
+    },
+    {
+      "id": "classify-land-use-images-with-qdrant-branch",
+      "name": "Query more neighbors?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "classify-land-use-images-with-qdrant-expand",
+              "leftValue": "={{ $json.expand }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "classify-land-use-images-with-qdrant-out",
+      "name": "Return the image class",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: { class: $json.class } };\n"
+      }
+    }
+  ],
+  "connections": {
+    "Receive one image query": {
+      "main": [
+        [
+          {
+            "node": "Set the asset host and collection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the asset host and collection": {
+      "main": [
+        [
+          {
+            "node": "Embed this image with Voyage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed this image with Voyage": {
+      "main": [
+        [
+          {
+            "node": "Check the Voyage embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the Voyage embedding": {
+      "main": [
+        [
+          {
+            "node": "Build the Qdrant query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build the Qdrant query": {
+      "main": [
+        [
+          {
+            "node": "Read the nearest labeled images",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the nearest labeled images": {
+      "main": [
+        [
+          {
+            "node": "Count votes by landscape label",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count votes by landscape label": {
+      "main": [
+        [
+          {
+            "node": "Query more neighbors?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query more neighbors?": {
+      "main": [
+        [
+          {
+            "node": "Build the Qdrant query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the image class",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
