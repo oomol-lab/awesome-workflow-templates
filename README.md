@@ -69,6 +69,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Data & Analytics](#data-&-analytics)
 - [Data Operations](#data-operations)
 - [AI & Data](#ai-&-data)
+- [IT & Security](#it-&-security)
 - [Contribute](#contribute)
 - [Translations](#translations)
 - [Licensing](#licensing)
@@ -1418,6 +1419,10 @@ A growing collection of automation workflows for connecting apps and getting rep
 ## AI & Data
 
 - [Classify Land Use Images with Qdrant](workflows/classify-land-use-images-with-qdrant/) - Classify one image by voting on its nearest labeled neighbors in Qdrant.
+
+## IT & Security
+
+- [Analyze Reported Email with Sublime Security](workflows/analyze-reported-email-with-sublime-security/) - Analyze attached email reports with your organization’s active Sublime Security rules and send a summary to a private Slack channel.
 
 ## Contribute
 

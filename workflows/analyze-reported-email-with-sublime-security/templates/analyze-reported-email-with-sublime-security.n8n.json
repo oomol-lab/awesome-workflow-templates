@@ -1,0 +1,288 @@
+{
+  "name": "Analyze Reported Email with Sublime Security",
+  "nodes": [
+    {
+      "id": "analyze-reported-email-with-sublime-security-imap",
+      "name": "Listen to the report mailbox",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "read",
+        "format": "resolved",
+        "dataPropertyAttachmentsPrefixName": "attachment_",
+        "options": {}
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "analyze-reported-email-with-sublime-security-manual",
+      "name": "Run the synthetic sample",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        223,
+        220
+      ]
+    },
+    {
+      "id": "analyze-reported-email-with-sublime-security-sample",
+      "name": "Create a harmless sample email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const message = [\n  \"From: Reports <sample@example.invalid>\",\n  \"To: Review <review@example.invalid>\",\n  \"Subject: Harmless manual sample\",\n  \"Message-ID: <sample@example.invalid>\",\n  \"MIME-Version: 1.0\",\n  \"Content-Type: text/plain; charset=utf-8\",\n  \"\",\n  \"This synthetic email is a benign test of the reporting workflow.\",\n  \"\",\n].join(\"\\r\\n\");\nconst file = await helpers.prepareBinaryData(\n  Buffer.from(message, \"utf8\"),\n  \"manual-sample.eml\",\n  \"message/rfc822\",\n);\nreturn { json: { manualSample: true }, binary: { attachment_0: file } };\n"
+      },
+      "position": [
+        446,
+        220
+      ]
+    },
+    {
+      "id": "analyze-reported-email-with-sublime-security-prepare",
+      "name": "Read the attached email bytes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const items = $input.all();\nconst output = [];\nfor (let index = 0; index < items.length; index++) {\n  const item = items[index];\n  const file = item.binary?.attachment_0;\n  const mime = String(file?.mimeType ?? \"\")\n    .split(\";\", 1)[0]\n    .trim()\n    .toLowerCase();\n  const manualSample = item.json.manualSample === true;\n  if (mime !== \"message/rfc822\") {\n    output.push({ json: { hasMessage: false }, pairedItem: { item: index } });\n    continue;\n  }\n  const bytes = await helpers.getBinaryDataBuffer(index, \"attachment_0\");\n  if (!bytes.length) throw Error(\"The email attachment was empty.\");\n  output.push({\n    json: { hasMessage: true, manualSample, rawMessage: bytes.toString(\"base64\") },\n    pairedItem: { item: index },\n  });\n}\nreturn output;\n"
+      },
+      "position": [
+        669,
+        0
+      ]
+    },
+    {
+      "id": "analyze-reported-email-with-sublime-security-gate",
+      "name": "Is the first attachment an email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.hasMessage }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        892,
+        0
+      ]
+    },
+    {
+      "id": "analyze-reported-email-with-sublime-security-analyze",
+      "name": "Analyze with Sublime Security",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://platform.sublime.security/v0/messages/analyze",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ ({raw_message:$json.rawMessage,run_active_detection_rules:true,run_all_detection_rules:false}) }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "position": [
+        1115,
+        0
+      ]
+    },
+    {
+      "id": "analyze-reported-email-with-sublime-security-format",
+      "name": "Summarize the rule results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const results = $json.rule_results;\nif (!Array.isArray(results)) throw Error(\"Sublime Security returned no rule results.\");\nconst matched = [];\nlet failures = 0;\nfor (const result of results) {\n  if (result?.success === false || result?.error != null) {\n    failures++;\n    continue;\n  }\n  if (typeof result?.matched !== \"boolean\")\n    throw Error(\"Sublime Security returned an invalid rule result.\");\n  if (!result.matched) continue;\n  if (typeof result.rule?.name !== \"string\" || !result.rule.name.trim())\n    throw Error(\"Sublime Security returned an unnamed match.\");\n  matched.push(\n    result.rule.name\n      .replace(/[\\r\\n\\t]+/g, \" \")\n      .replace(/&/g, \"&amp;\")\n      .replace(/</g, \"&lt;\")\n      .replace(/>/g, \"&gt;\"),\n  );\n}\nconst manual = $(\"Read the attached email bytes\").item.json.manualSample;\nlet message =\n  (manual ? \"Manual sample\\n\" : \"\") +\n  \"No. of rules that matched \" +\n  matched.length +\n  \" / \" +\n  results.length;\nif (failures) message += \"\\nRules that failed to run: \" + failures;\nmessage += \"\\n\\nMatched rules:\\n\" + (matched.length ? matched.join(\"\\n\") : \"None\");\nreturn { json: { message } };\n"
+      },
+      "position": [
+        1338,
+        0
+      ]
+    },
+    {
+      "id": "analyze-reported-email-with-sublime-security-missing",
+      "name": "Report the missing email attachment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: { message: \"No attached email found in the report’s first attachment.\" } };\n"
+      },
+      "position": [
+        1561,
+        220
+      ]
+    },
+    {
+      "id": "analyze-reported-email-with-sublime-security-send",
+      "name": "Post the summary to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "accessToken",
+        "messageType": "text",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "text": "={{ $json.message }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": false,
+          "unfurl_links": false,
+          "unfurl_media": false
+        }
+      },
+      "position": [
+        1784,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Listen to the report mailbox": {
+      "main": [
+        [
+          {
+            "node": "Read the attached email bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the attached email bytes": {
+      "main": [
+        [
+          {
+            "node": "Is the first attachment an email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the first attachment an email?": {
+      "main": [
+        [
+          {
+            "node": "Analyze with Sublime Security",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report the missing email attachment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze with Sublime Security": {
+      "main": [
+        [
+          {
+            "node": "Summarize the rule results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize the rule results": {
+      "main": [
+        [
+          {
+            "node": "Post the summary to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run the synthetic sample": {
+      "main": [
+        [
+          {
+            "node": "Create a harmless sample email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create a harmless sample email": {
+      "main": [
+        [
+          {
+            "node": "Read the attached email bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report the missing email attachment": {
+      "main": [
+        [
+          {
+            "node": "Post the summary to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}
