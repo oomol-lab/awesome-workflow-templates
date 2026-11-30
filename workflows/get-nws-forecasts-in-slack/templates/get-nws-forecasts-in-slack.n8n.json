@@ -1,0 +1,668 @@
+{
+  "name": "Get National Weather Service Forecasts in Slack",
+  "nodes": [
+    {
+      "id": "get-nws-forecasts-in-slack-hook",
+      "name": "Receive the Slack command",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        120
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "get-nws-forecasts-in-slack",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-raw",
+      "name": "Read the original Slack request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function slackSignatureInput(headers, raw, nowSeconds) {\n  const timestamp = headers?.[\"x-slack-request-timestamp\"];\n  const signature = headers?.[\"x-slack-signature\"];\n  if (\n    typeof timestamp !== \"string\" ||\n    !/^\\d{10}$/.test(timestamp) ||\n    Math.abs(nowSeconds - Number(timestamp)) > 300 ||\n    typeof signature !== \"string\" ||\n    !/^v0=[a-f0-9]{64}$/.test(signature) ||\n    typeof raw !== \"string\" ||\n    !/^[\\x20-\\x7e]{1,16384}$/.test(raw) ||\n    !/^application\\/x-www-form-urlencoded(?:\\s*;|$)/i.test(headers?.[\"content-type\"] ?? \"\")\n  ) {\n    return { ready: false, base: \"v0:invalid\", signature: \"\" };\n  }\n  return {\n    ready: true,\n    base: \"v0:\" + timestamp + \":\" + raw,\n    signature,\n    raw,\n    retry: /^\\d+$/.test(headers[\"x-slack-retry-num\"] ?? \"\"),\n  };\n}\nlet raw = \"\";\ntry {\n  const bytes = await helpers.getBinaryDataBuffer(0, \"data\");\n  if (bytes.length <= 16384 && !bytes.some((byte) => byte < 32 || byte > 126))\n    raw = Buffer.from(bytes).toString(\"ascii\");\n} catch {}\nreturn { json: slackSignatureInput($json.headers, raw, Math.floor(Date.now() / 1000)) };\n"
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-hmac",
+      "name": "Compute the Slack signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        440,
+        120
+      ],
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "encoding": "hex",
+        "binaryData": false,
+        "value": "={{ $json.base }}",
+        "dataPropertyName": "digest",
+        "secret": "={{ $env.SLACK_SIGNING_SECRET?.length >= 16 ? $env.SLACK_SIGNING_SECRET : null }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-admit",
+      "name": "Verify Slack and configure weather",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function equalSignature(received, digest) {\n  if (\n    typeof digest !== \"string\" ||\n    !/^[a-f0-9]{64}$/.test(digest) ||\n    typeof received !== \"string\" ||\n    received.length !== 67\n  )\n    return false;\n  const expected = \"v0=\" + digest;\n  let difference = 0;\n  for (let i = 0; i < expected.length; i++)\n    difference |= received.charCodeAt(i) ^ expected.charCodeAt(i);\n  return difference === 0;\n}\n\nfunction parseSlackForm(raw) {\n  const decoded = Object.create(null);\n  const unescape = (value) => decodeURIComponent(value.replaceAll(\"+\", \" \"));\n  for (const pair of raw.split(\"&\")) {\n    const separator = pair.indexOf(\"=\");\n    if (separator < 0) throw new Error(\"Malformed Slack command.\");\n    const key = unescape(pair.slice(0, separator));\n    if (!key || Object.hasOwn(decoded, key)) throw new Error(\"Repeated Slack command field.\");\n    decoded[key] = unescape(pair.slice(separator + 1));\n  }\n  return decoded;\n}\n\nfunction admitWeather(prepared, digest, config) {\n  const reject = (status, text) => ({\n    ready: false,\n    status,\n    reply: { response_type: \"ephemeral\", text },\n  });\n  if (!prepared.ready || !equalSignature(prepared.signature, digest))\n    return reject(401, \"Invalid Slack signature.\");\n  let form;\n  try {\n    form = parseSlackForm(prepared.raw);\n  } catch {\n    return reject(400, \"Malformed Slack command.\");\n  }\n  if (\n    form.command !== \"/weather\" ||\n    !/^T[A-Z0-9]{3,}$/.test(config.teamId) ||\n    form.team_id !== config.teamId ||\n    !/^[CGD][A-Z0-9]{3,}$/.test(form.channel_id ?? \"\")\n  ) {\n    return reject(403, \"This weather command is unavailable in your workspace.\");\n  }\n  const url = form.response_url;\n  const longPath =\n    /^https:\\/\\/hooks\\.slack\\.com\\/commands\\/(T[A-Z0-9]+)\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9_-]+$/;\n  const shortPath = /^https:\\/\\/hooks\\.slack\\.com\\/commands\\/[0-9]+\\/[A-Za-z0-9_-]+$/;\n  if (\n    typeof url !== \"string\" ||\n    url.length > 768 ||\n    (url.match(longPath)?.[1] !== config.teamId && !shortPath.test(url))\n  ) {\n    return reject(400, \"Invalid Slack response destination.\");\n  }\n  if (prepared.retry) return reject(200, \"Slack marked this request as a retry.\");\n  const location = form.text?.trim().replace(/\\s+/g, \" \");\n  const parts = location?.split(\",\").map((part) => part.trim());\n  if (\n    !location ||\n    location.length > 100 ||\n    parts.length > 2 ||\n    parts.some((part) => !/^[\\p{L}\\p{M}.'’ -]+$/u.test(part))\n  ) {\n    return reject(\n      200,\n      \"Enter a U.S. city, optionally followed by its state. Example: /weather Boulder, CO\",\n    );\n  }\n  if (\n    !/^https:\\/\\/(?:[a-z0-9-]+\\.)+[a-z0-9-]+(?::\\d{1,5})?(?:\\/[a-zA-Z0-9_-]+)*\\/search$/.test(\n      config.searchUrl,\n    ) ||\n    /^https:\\/\\/(?:nominatim\\.openstreetmap\\.org|[^/]+\\.invalid)(?=[:/])/.test(config.searchUrl) ||\n    typeof config.userAgent !== \"string\" ||\n    config.userAgent === \"YOUR_WEATHER_APP_AND_CONTACT\" ||\n    !/^[\\x20-\\x7e]{12,180}$/.test(config.userAgent)\n  )\n    return reject(503, \"The weather service needs configuration.\");\n  return {\n    ready: true,\n    location,\n    city: parts[0],\n    state: parts[1] ?? \"\",\n    responseUrl: url,\n    searchUrl: config.searchUrl,\n    userAgent: config.userAgent,\n  };\n}\nconst config = {\n  teamId: \"YOUR_SLACK_WORKSPACE_ID\",\n  searchUrl: \"https://geocoder.example.invalid/search\",\n  userAgent: \"YOUR_WEATHER_APP_AND_CONTACT\",\n};\nreturn {\n  json: admitWeather($(\"Read the original Slack request\").first().json, $json.digest, config),\n};\n"
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-accepted",
+      "name": "Is the command accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "get-nws-forecasts-in-slack-accepted",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-ack",
+      "name": "Acknowledge Slack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1100,
+        120
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-reject",
+      "name": "Return the command error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1100,
+        360
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.reply }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-search",
+      "name": "Find the U.S. city",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        120
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.searchUrl }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "={{ $(\"Verify Slack and configure weather\").first().json.userAgent }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.location }}"
+            },
+            {
+              "name": "format",
+              "value": "jsonv2"
+            },
+            {
+              "name": "addressdetails",
+              "value": "1"
+            },
+            {
+              "name": "countrycodes",
+              "value": "us"
+            },
+            {
+              "name": "limit",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-place",
+      "name": "Select the matching city",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function privateWeather(text) {\n  return { response_type: \"ephemeral\", text, unfurl_links: false, unfurl_media: false };\n}\n\nfunction choosePlace({ city, state }, status, places) {\n  if (status !== 200 || !Array.isArray(places))\n    return {\n      ready: false,\n      reply: privateWeather(\"The location lookup is unavailable. Try again in a moment.\"),\n    };\n  const normalize = (value) =>\n    typeof value === \"string\" ? value.normalize(\"NFC\").trim().toLowerCase() : \"\";\n  const requestedState = normalize(state);\n  const matches = new Map();\n  for (const place of places) {\n    const address = place?.address;\n    if (\n      address?.country_code !== \"us\" ||\n      ![\"city\", \"town\", \"village\", \"municipality\", \"borough\", \"hamlet\"].some(\n        (field) => normalize(address[field]) === normalize(city),\n      )\n    )\n      continue;\n    const stateName = normalize(address.state);\n    const stateCode = normalize(address[\"ISO3166-2-lvl4\"]);\n    if (\n      !stateName ||\n      (requestedState && ![stateName, stateCode.replace(/^us-/, \"\")].includes(requestedState))\n    )\n      continue;\n    const coordinate = (value, limit) =>\n      typeof value === \"string\" &&\n      /^-?\\d+(?:\\.\\d+)?$/.test(value) &&\n      Math.abs(Number(value)) <= limit\n        ? Number(value).toFixed(4)\n        : null;\n    const lat = coordinate(place.lat, 90),\n      lon = coordinate(place.lon, 180);\n    if (lat === null || lon === null) continue;\n    const key = lat + \",\" + lon;\n    matches.set(key, {\n      ready: true,\n      point: \"https://api.weather.gov/points/\" + key,\n      label: city + \", \" + address.state,\n    });\n  }\n  if (matches.size === 1) return matches.values().next().value;\n  const text =\n    matches.size > 1\n      ? \"Several places matched. Enter the city and state to narrow your search.\"\n      : \"No matching U.S. city was found. Check the city and state and try again.\";\n  return { ready: false, reply: privateWeather(text) };\n}\nreturn {\n  json: choosePlace(\n    $(\"Verify Slack and configure weather\").first().json,\n    $json.statusCode,\n    $json.body,\n  ),\n};\n"
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-found",
+      "name": "Was the city found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "get-nws-forecasts-in-slack-found",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-points",
+      "name": "Get the NWS grid point",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        120
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.point }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "={{ $(\"Verify Slack and configure weather\").first().json.userAgent }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/geo+json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-grid",
+      "name": "Select the NWS forecast",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function privateWeather(text) {\n  return { response_type: \"ephemeral\", text, unfurl_links: false, unfurl_media: false };\n}\n\nfunction chooseForecast(status, body) {\n  const info = body?.properties;\n  const forecast = info?.forecast;\n  if (\n    status !== 200 ||\n    typeof forecast !== \"string\" ||\n    !/^https:\\/\\/api\\.weather\\.gov\\/gridpoints\\/[A-Z]{3}\\/-?\\d{1,4},-?\\d{1,4}\\/forecast$/.test(\n      forecast,\n    ) ||\n    forecast !==\n      \"https://api.weather.gov/gridpoints/\" +\n        info.gridId +\n        \"/\" +\n        info.gridX +\n        \",\" +\n        info.gridY +\n        \"/forecast\"\n  ) {\n    return {\n      ready: false,\n      reply: privateWeather(\n        \"The National Weather Service could not provide a forecast for that location.\",\n      ),\n    };\n  }\n  return { ready: true, forecast };\n}\nreturn { json: chooseForecast($json.statusCode, $json.body) };\n"
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-available",
+      "name": "Is the forecast available?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "get-nws-forecasts-in-slack-available",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-forecast",
+      "name": "Read the NWS forecast periods",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        120
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.forecast }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "={{ $(\"Verify Slack and configure weather\").first().json.userAgent }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/geo+json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-message",
+      "name": "Format the forecast for Slack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function privateWeather(text) {\n  return { response_type: \"ephemeral\", text, unfurl_links: false, unfurl_media: false };\n}\n\nfunction formatForecast(label, status, body) {\n  const periods = body?.properties?.periods;\n  const failure = () =>\n    privateWeather(\"The National Weather Service forecast is unavailable. Try again in a moment.\");\n  if (status !== 200 || !Array.isArray(periods) || periods.length === 0) return failure();\n  const clean = (value, limit) =>\n    value\n      .replace(/[\\r\\n]+/g, \" \")\n      .trim()\n      .slice(0, limit)\n      .replaceAll(\"&\", \"&amp;\")\n      .replaceAll(\"<\", \"&lt;\")\n      .replaceAll(\">\", \"&gt;\");\n  const lines = [];\n  for (const period of periods) {\n    if (\n      !period ||\n      ![\"name\", \"windSpeed\", \"windDirection\", \"shortForecast\"].every(\n        (field) => typeof period[field] === \"string\" && period[field].trim(),\n      ) ||\n      !Number.isFinite(period.temperature) ||\n      ![\"F\", \"C\"].includes(period.temperatureUnit)\n    )\n      return failure();\n    lines.push(\n      \"*\" +\n        clean(period.name, 48) +\n        \"*\\nTemp: \" +\n        period.temperature +\n        \"°\" +\n        period.temperatureUnit +\n        \"\\nWind: \" +\n        clean(period.windSpeed, 48) +\n        \" \" +\n        clean(period.windDirection, 12) +\n        \"\\nForecast: \" +\n        clean(period.shortForecast, 110),\n    );\n  }\n  const text =\n    \"*Weather for \" +\n    clean(label, 120) +\n    \"*\\n\\n\" +\n    lines.join(\"\\n\\n\") +\n    \"\\n\\nWeather: U.S. National Weather Service · Geocoding <https://www.openstreetmap.org/copyright|© OpenStreetMap contributors>\";\n  if (text.length > 3900) return failure();\n  return { response_type: \"in_channel\", text, unfurl_links: false, unfurl_media: false };\n}\nreturn {\n  json: {\n    reply: formatForecast(\n      $(\"Select the matching city\").first().json.label,\n      $json.statusCode,\n      $json.body,\n    ),\n  },\n};\n"
+      }
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-send",
+      "name": "Reply to the invoking Slack conversation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "authentication": "none",
+        "url": "={{ $(\"Verify Slack and configure weather\").first().json.responseUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.reply }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "get-nws-forecasts-in-slack-receipt",
+      "name": "Confirm the Slack callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function measureSlackReceipt(status) {\n  if (!Number.isInteger(status) || status < 200 || status >= 300) {\n    throw new Error(\n      \"Slack did not confirm the callback. Check the invoking conversation before sending a new command.\",\n    );\n  }\n  return { delivered: true };\n}\nreturn { json: measureSlackReceipt($json.statusCode) };\n"
+      }
+    }
+  ],
+  "connections": {
+    "Receive the Slack command": {
+      "main": [
+        [
+          {
+            "node": "Read the original Slack request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the original Slack request": {
+      "main": [
+        [
+          {
+            "node": "Compute the Slack signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute the Slack signature": {
+      "main": [
+        [
+          {
+            "node": "Verify Slack and configure weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Slack and configure weather": {
+      "main": [
+        [
+          {
+            "node": "Is the command accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the command accepted?": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return the command error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge Slack": {
+      "main": [
+        [
+          {
+            "node": "Find the U.S. city",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the U.S. city": {
+      "main": [
+        [
+          {
+            "node": "Select the matching city",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select the matching city": {
+      "main": [
+        [
+          {
+            "node": "Was the city found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Was the city found?": {
+      "main": [
+        [
+          {
+            "node": "Get the NWS grid point",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply to the invoking Slack conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get the NWS grid point": {
+      "main": [
+        [
+          {
+            "node": "Select the NWS forecast",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select the NWS forecast": {
+      "main": [
+        [
+          {
+            "node": "Is the forecast available?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the forecast available?": {
+      "main": [
+        [
+          {
+            "node": "Read the NWS forecast periods",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply to the invoking Slack conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the NWS forecast periods": {
+      "main": [
+        [
+          {
+            "node": "Format the forecast for Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format the forecast for Slack": {
+      "main": [
+        [
+          {
+            "node": "Reply to the invoking Slack conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply to the invoking Slack conversation": {
+      "main": [
+        [
+          {
+            "node": "Confirm the Slack callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none"
+  }
+}
