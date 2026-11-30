@@ -791,6 +791,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Receive New Acuity Appointments](workflows/receive-acuity-booked-appointments/) - Verify Acuity Scheduling callbacks for new bookings and return the matching appointment details in n8n.
 - [Sync Syncro Ticket Status to Clockify Projects](workflows/sync-syncro-ticket-status-to-clockify/) - Archive matching Clockify projects when a Syncro ticket is resolved and restore them when it reopens.
 - [Download Google Slides Thumbnails](workflows/download-google-slides-thumbnails/) - Download a PNG thumbnail for every slide in one Google Slides presentation.
+- [Create and Start a Microsoft To Do Task](workflows/create-and-start-a-microsoft-to-do-task/) - Create a high-priority task in one Microsoft To Do list, mark it in progress, and return the updated task.
 
 ## Content
 

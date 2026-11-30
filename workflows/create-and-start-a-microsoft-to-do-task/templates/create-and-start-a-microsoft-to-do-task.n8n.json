@@ -1,0 +1,270 @@
+{
+  "name": "Create and Start a Microsoft To Do Task",
+  "nodes": [
+    {
+      "id": "create-and-start-a-microsoft-to-do-task-start",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        160
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "create-and-start-a-microsoft-to-do-task-setup",
+      "name": "Set the list and title",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function graphTaskId(value) {\n  return typeof value === \"string\" && /^[A-Za-z0-9+/_=-]{1,1024}$/.test(value);\n}\n\nfunction todoSettings(listId, title) {\n  if (\n    !graphTaskId(listId) ||\n    listId === \"YOUR_TO_DO_LIST_ID\" ||\n    typeof title !== \"string\" ||\n    !title.trim()\n  ) {\n    throw new Error(\"Set the Microsoft To Do list ID and a nonempty title.\");\n  }\n  return {\n    endpoint: \"/me/todo/lists/\" + encodeURIComponent(listId) + \"/tasks\",\n    body: { title: title.trim(), importance: \"high\" },\n  };\n}\n\nconst settings = { listId: \"YOUR_TO_DO_LIST_ID\", title: \"Document Microsoft To Do node\" };\nreturn [{ json: todoSettings(settings.listId, settings.title) }];\n"
+      }
+    },
+    {
+      "id": "create-and-start-a-microsoft-to-do-task-create",
+      "name": "Create a high-priority task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://graph.microsoft.com/v1.0'+$json.endpoint }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftToDoOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "create-and-start-a-microsoft-to-do-task-confirmCreate",
+      "name": "Check the created task ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function graphTaskId(value) {\n  return typeof value === \"string\" && /^[A-Za-z0-9+/_=-]{1,1024}$/.test(value);\n}\n\nfunction createdTask(status, body, listEndpoint) {\n  if (status !== 201 || !graphTaskId(body?.id) || body.importance !== \"high\") {\n    throw new Error(\n      \"Microsoft Graph did not confirm the new high-priority task. Check the list before rerunning.\",\n    );\n  }\n  return { taskId: body.id, endpoint: listEndpoint + \"/\" + encodeURIComponent(body.id) };\n}\n\nconst { statusCode, body } = $input.first().json;\nreturn [{ json: createdTask(statusCode, body, $(\"Set the list and title\").first().json.endpoint) }];\n"
+      }
+    },
+    {
+      "id": "create-and-start-a-microsoft-to-do-task-update",
+      "name": "Mark the task in progress",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        160
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://graph.microsoft.com/v1.0'+$json.endpoint }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftToDoOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {status:'inProgress'} }}",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "create-and-start-a-microsoft-to-do-task-confirmUpdate",
+      "name": "Check the update receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function verifyStartedTask(status, body, taskId) {\n  if (\n    status !== 200 ||\n    body?.id !== taskId ||\n    body.importance !== \"high\" ||\n    body.status !== \"inProgress\"\n  ) {\n    throw new Error(\n      \"Microsoft Graph did not confirm the same high-priority task in progress. Check the list before rerunning.\",\n    );\n  }\n  return body;\n}\n\nconst { statusCode, body } = $input.first().json,\n  task = $(\"Check the created task ID\").first().json;\nverifyStartedTask(statusCode, body, task.taskId);\nreturn [{ json: { endpoint: task.endpoint } }];\n"
+      }
+    },
+    {
+      "id": "create-and-start-a-microsoft-to-do-task-read",
+      "name": "Read the same task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        360
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://graph.microsoft.com/v1.0'+$json.endpoint }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftToDoOAuth2Api",
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "create-and-start-a-microsoft-to-do-task-confirmRead",
+      "name": "Verify the returned task",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function verifyStartedTask(status, body, taskId) {\n  if (\n    status !== 200 ||\n    body?.id !== taskId ||\n    body.importance !== \"high\" ||\n    body.status !== \"inProgress\"\n  ) {\n    throw new Error(\n      \"Microsoft Graph did not confirm the same high-priority task in progress. Check the list before rerunning.\",\n    );\n  }\n  return body;\n}\n\nconst { statusCode, body } = $input.first().json;\nreturn [\n  { json: verifyStartedTask(statusCode, body, $(\"Check the created task ID\").first().json.taskId) },\n];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Set the list and title",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set the list and title": {
+      "main": [
+        [
+          {
+            "node": "Create a high-priority task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create a high-priority task": {
+      "main": [
+        [
+          {
+            "node": "Check the created task ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the created task ID": {
+      "main": [
+        [
+          {
+            "node": "Mark the task in progress",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark the task in progress": {
+      "main": [
+        [
+          {
+            "node": "Check the update receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the update receipt": {
+      "main": [
+        [
+          {
+            "node": "Read the same task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the same task": {
+      "main": [
+        [
+          {
+            "node": "Verify the returned task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
