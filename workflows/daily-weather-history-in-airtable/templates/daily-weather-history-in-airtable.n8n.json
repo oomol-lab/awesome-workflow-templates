@@ -1,0 +1,239 @@
+{
+  "name": "Daily Weather History in Airtable",
+  "nodes": [
+    {
+      "id": "daily-weather-history-in-airtable-trigger",
+      "name": "Daily at 10:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 10,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "daily-weather-history-in-airtable-weather",
+      "name": "Read current weather",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        230,
+        200
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.openweathermap.org/data/2.5/weather",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "lat",
+              "value": "44.34"
+            },
+            {
+              "name": "lon",
+              "value": "10.99"
+            },
+            {
+              "name": "units",
+              "value": "metric"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "daily-weather-history-in-airtable-plan",
+      "name": "Prepare the weather record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function weatherAirtablePlan({ weather }) {\n  if (\n    !weather ||\n    typeof weather !== \"object\" ||\n    Array.isArray(weather) ||\n    typeof weather.name !== \"string\" ||\n    !weather.name ||\n    !Number.isInteger(weather.timezone) ||\n    !Number.isFinite(weather.main?.temp) ||\n    !Number.isFinite(weather.main?.humidity) ||\n    !Number.isFinite(weather.wind?.speed)\n  )\n    throw new Error(\n      \"Weather response is missing the location, UTC offset, temperature, humidity or wind speed.\",\n    );\n  const fields = {\n    Location: weather.name,\n    Timezone: weather.timezone,\n    Temp: weather.main.temp,\n    Humidity: weather.main.humidity,\n    \"Wind Speed\": weather.wind.speed,\n  };\n  return { weather, records: [{ fields }] };\n}\nreturn { json: weatherAirtablePlan({ weather: $json }).records[0].fields };\n"
+      }
+    },
+    {
+      "id": "daily-weather-history-in-airtable-create",
+      "name": "Save the weather record",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        690,
+        200
+      ],
+      "parameters": {
+        "authentication": "airtableTokenApi",
+        "resource": "record",
+        "operation": "create",
+        "base": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_AIRTABLE_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Location": "={{ $json[\"Location\"] }}",
+            "Timezone": "={{ $json[\"Timezone\"] }}",
+            "Temp": "={{ $json[\"Temp\"] }}",
+            "Humidity": "={{ $json[\"Humidity\"] }}",
+            "Wind Speed": "={{ $json[\"Wind Speed\"] }}"
+          },
+          "schema": [
+            {
+              "id": "Location",
+              "type": "string",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "displayName": "Location",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Timezone",
+              "type": "number",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "displayName": "Timezone",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Temp",
+              "type": "number",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "displayName": "Temp",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Humidity",
+              "type": "number",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "displayName": "Humidity",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Wind Speed",
+              "type": "number",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "displayName": "Wind Speed",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "matchingColumns": []
+        },
+        "options": {
+          "typecast": false
+        }
+      }
+    },
+    {
+      "id": "daily-weather-history-in-airtable-receipt",
+      "name": "Confirm the Airtable record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "function weatherAirtableReceipt({ weather, records }) {\n  if (\n    !Array.isArray(records) ||\n    records.length !== 1 ||\n    typeof records[0]?.id !== \"string\" ||\n    !records[0].id ||\n    !records[0].fields ||\n    typeof records[0].fields !== \"object\"\n  )\n    throw new Error(\"Airtable did not confirm the record; inspect the table before replaying.\");\n  return { weather, record: records[0] };\n}\nreturn { json: weatherAirtableReceipt({ records: [$json] }).record };\n"
+      }
+    }
+  ],
+  "connections": {
+    "Daily at 10:00": {
+      "main": [
+        [
+          {
+            "node": "Read current weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read current weather": {
+      "main": [
+        [
+          {
+            "node": "Prepare the weather record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare the weather record": {
+      "main": [
+        [
+          {
+            "node": "Save the weather record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the weather record": {
+      "main": [
+        [
+          {
+            "node": "Confirm the Airtable record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  }
+}
