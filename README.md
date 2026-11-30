@@ -181,6 +181,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Enrich Agile CRM Companies with INSEE](workflows/enrich-agile-crm-companies-with-insee/) - Match French companies to the official Sirene register and fill their headquarters address and SIREN in Agile CRM.
 - [Receive Accounts Added by ActiveCampaign Admins](workflows/receive-activecampaign-admin-accounts/) - Receive the webhook payload when an administrator adds an account in ActiveCampaign.
 - [Sync Changed Mailchimp Members to HubSpot](workflows/sync-changed-mailchimp-members-to-hubspot/) - Sync changed members from one Mailchimp audience to HubSpot contacts by email each morning.
+- [Draft RFP Responses from Company Files](workflows/draft-rfp-responses-from-company-files/) - Receive one RFP PDF, draft a response for each supplier question in Google Docs, and notify the approved requester and Slack channel.
 
 ## Operations
 
