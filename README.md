@@ -770,6 +770,7 @@ A growing collection of automation workflows for connecting apps and getting rep
 - [Send a Daily News, Email, and Task Digest](workflows/send-daily-news-email-and-task-digest/) - Send one Gmail message with the top stories, recent Gmail messages, and active Todoist tasks each day.
 - [Convert Sheet Images to WebP in Drive](workflows/convert-sheet-images-to-webp-in-drive/) - Convert one pending JPEG or PNG from Google Sheets to WebP, save a Drive copy, and update its source row.
 - [Email Voice Reminders for Calendar Appointments](workflows/email-voice-reminders-for-calendar-appointments/) - Send each upcoming Google Calendar appointment’s first attendee a personalized Gmail reminder with an MP3.
+- [Transcribe Drive Audio into Notion Summaries](workflows/transcribe-drive-audio-to-notion-summaries/) - Turn new recordings in a private Google Drive folder into titled summary pages in Notion.
 
 ## Content
 
