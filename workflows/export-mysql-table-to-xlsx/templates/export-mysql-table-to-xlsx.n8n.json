@@ -1,0 +1,188 @@
+{
+  "name": "Export a MySQL Table to XLSX",
+  "nodes": [
+    {
+      "id": "export-mysql-table-to-xlsx-start",
+      "name": "Run the export",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "export-mysql-table-to-xlsx-config",
+      "name": "Choose the table",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const table = \"\";\nif (\n  typeof table !== \"string\" ||\n  !table.trim() ||\n  table.length > 31 ||\n  /[\\x00-\\x1f\\x7f\\[\\]:*?\\/\\\\;{}]/u.test(table) ||\n  /^'|'$/.test(table)\n) {\n  throw Error(\"Enter a MySQL table whose name can also be used in an Excel worksheet.\");\n}\nconst quote = String.fromCharCode(96);\nreturn [{ json: { table, quotedTable: quote + table.replaceAll(quote, quote + quote) + quote } }];\n"
+      },
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "id": "export-mysql-table-to-xlsx-columns",
+      "name": "Read the table columns",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "={{ \"SHOW COLUMNS FROM \" + $json.quotedTable }}",
+        "options": {
+          "largeNumbersOutput": "text"
+        }
+      },
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "id": "export-mysql-table-to-xlsx-plan",
+      "name": "Keep the column order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const columns = $input.all().map((item) => item.json.Field);\nif (\n  !columns.length ||\n  columns.length > 16384 ||\n  columns.some((name) => typeof name !== \"string\" || !name.length) ||\n  new Set(columns).size !== columns.length\n) {\n  throw Error(\"MySQL did not return a valid set of table columns.\");\n}\nreturn [{ json: { ...$(\"Choose the table\").first().json, columns } }];\n"
+      },
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "id": "export-mysql-table-to-xlsx-rows",
+      "name": "Read all table rows",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "={{ \"SELECT * FROM \" + $json.quotedTable }}",
+        "options": {
+          "largeNumbersOutput": "text"
+        }
+      },
+      "position": [
+        880,
+        0
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "id": "export-mysql-table-to-xlsx-shape",
+      "name": "Prepare column headings and data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const { columns } = $(\"Keep the column order\").first().json;\nconst rows = $input.all().map((item) => item.json);\nif (rows.length === 1 && !Object.keys(rows[0]).length) rows.pop();\nif (rows.length > 1048575) throw Error(\"The table exceeds the XLSX worksheet row limit.\");\nconst cell = (value) => {\n  if (Buffer.isBuffer(value)) return value.toString(\"base64\");\n  if (value?.type === \"Buffer\" && Array.isArray(value.data))\n    return Buffer.from(value.data).toString(\"base64\");\n  if (value !== null && typeof value === \"object\") return JSON.stringify(value);\n  return value;\n};\nconst record = (values) => ({\n  json: Object.fromEntries(values.map((value, index) => [\"c\" + index, value])),\n});\nreturn [\n  record(columns),\n  ...rows.map((row) => {\n    if (\n      Object.keys(row).length !== columns.length ||\n      columns.some((name) => !Object.hasOwn(row, name))\n    ) {\n      throw Error(\n        \"The MySQL columns changed during the export. Run again after the schema is stable.\",\n      );\n    }\n    return record(columns.map((name) => cell(row[name])));\n  }),\n];\n"
+      },
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "id": "export-mysql-table-to-xlsx-file",
+      "name": "Create the XLSX workbook",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "={{ $(\"Choose the table\").first().json.table + \".xlsx\" }}",
+          "sheetName": "={{ $(\"Choose the table\").first().json.table }}",
+          "headerRow": false,
+          "compression": true
+        }
+      },
+      "position": [
+        1320,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Run the export": {
+      "main": [
+        [
+          {
+            "node": "Choose the table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose the table": {
+      "main": [
+        [
+          {
+            "node": "Read the table columns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the table columns": {
+      "main": [
+        [
+          {
+            "node": "Keep the column order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep the column order": {
+      "main": [
+        [
+          {
+            "node": "Read all table rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read all table rows": {
+      "main": [
+        [
+          {
+            "node": "Prepare column headings and data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare column headings and data": {
+      "main": [
+        [
+          {
+            "node": "Create the XLSX workbook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
