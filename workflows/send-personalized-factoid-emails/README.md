@@ -8,22 +8,26 @@ Manage subscribers and send illustrated facts about their chosen topics.
 
 ## Setup
 
-Create an Airtable table with Email, Topic, Status, Interval, Start Day and Last Sent fields. Status uses active and inactive; Interval uses daily, weekly and surprise. Connect Airtable, Gmail and OpenAI. Set the Airtable base and table IDs in **Save subscriber and confirm**, **Deactivate subscriber**, **List active subscribers** and **Record Last Sent**.
-
-Configure **Subscribe Form** and **Unsubscribe Form**, and set each **Choose...
+1. Create an Airtable table with **Email** (email), **Topic** (text), **Status** (single select with `active` and `inactive`), **Interval** (single select with `daily`, `weekly`, and `surprise`), **Start Day** (single select with `Mon` through `Sun`), and **Last Sent** (date and time). Keep one record per email address so the subscribe form can update that record.
+2. Import the workflow. Set the Airtable base, table, and credential in **Create Subscriber**, **Update Subscriber**, **Search daily**, **Search weekly**, **Search surprise**, and **Log Last Sent**. Connect Gmail in **confirmation email1** and **Send Message**, Groq in **Groq Chat Model**, and OpenAI in **Generate Image**. The OpenAI project needs access to `gpt-image-2.5-flare`. **Resize Image** needs GraphicsMagick available to the n8n worker.
+3. Activate the workflow and copy the production URLs from **Subscribe Form** and **Unsubscribe Form**. In **Set Email Vars**, replace the placeholder `https://YOUR_N8N_HOST/form/factoid-unsubscribe` with the full production unsubscribe URL. Keep the `?ID=` expression, which fills the form with the subscriber’s Airtable record ID.
+4. Provide the subscribe form to recipients who have opted in. Restrict access to the forms to your intended audience. Treat personalized unsubscribe links as private. **Execution Data** adds the subscriber email to execution metadata on [supported n8n plans](https://docs.n8n.io/build/understand-workflows/understand-executions/customize-executions-data/). Disable that node if you want to omit this metadata or your plan lacks the feature.
 
 ## Behavior
 
-A subscription saves the email, topic and requested daily, weekly or surprise schedule and sends a confirmation. Unsubscribe marks the given record inactive. Each day at 09:00 UTC the workflow checks active subscriptions. Daily subscribers are selected daily, weekly subscribers when no prior send exists or seven days have elapsed, and surprise subscribers with a one-in-ten chance each day. It searches Wikipedia, asks Groq for a fact avoiding the last five facts for that subscriber, creates an illustration, resizes it to 480×360 and emails both. A successful send is followed by an Airtable Last Sent update.
+The subscribe form saves or updates the subscriber’s topic and frequency by email address, and Gmail sends a confirmation to that address. The unsubscribe form marks the selected Airtable record inactive.
 
-Earlier writes may have succeeded. The source uses publicly reachable forms without authentication; restrict access to trusted callers. Workflow state and execution history can contain subscriber information.
+At 09:00 UTC each day, **Schedule Trigger** selects active daily subscribers, weekly subscribers whose last send was at least seven days ago or is blank, and a random one-in-ten sample of active surprise subscribers. **Execute Workflow** runs the delivery branch of this same workflow once per selected subscriber and waits for each result.
+
+The delivery branch uses Groq with a Wikipedia tool and per-email memory to generate a fact about the subscriber’s topic. It generates an illustration with OpenAI, resizes it to a maximum area of 480 × 360 pixels while keeping its aspect ratio, and attaches it to the email. **Log Last Sent** updates the same Airtable record after Gmail accepts the send. If a send fails or its result is uncertain, check Gmail and the subscriber record before retrying. Execution history can contain subscriber information.
 
 <details>
 <summary>Inspiration &amp; credits</summary>
 
 ## Changes to the source
 
-- Correct the surprise interval, use the actual send time and remove the original copied recipient and private Airtable IDs.
+- Normalize the surprise option, use the real send time, and remove the copied recipient and Airtable identifiers.
+- Use GPT Image 2.5 Flare for the illustration and decode the returned PNG for the existing resize and attachment steps. [OpenAI model deprecations](https://developers.openai.com/api/docs/deprecations)
 
 Adapted from [Learn something every day](https://github.com/Zie619/n8n-workflows/blob/ae8cf6dc5b873cbb4f74587aa9180ed3a9f70682/workflows/Code/0658_Code_Schedule_Create_Scheduled.json) in [Zie619/n8n-workflows](https://github.com/Zie619/n8n-workflows). The source export does not identify a separate template author or license.
 
