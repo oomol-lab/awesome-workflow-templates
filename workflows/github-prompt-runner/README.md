@@ -13,7 +13,7 @@ Read a prompt file from GitHub, check its placeholders, fill them with supplied 
 
 ## Setup and use
 
-In Open Flow, connect GitHub and edit the owner, repository and complete file path in **Read GitHub prompt file**. Select a configured `llama3.2` model in **Run completed prompt**. The GitHub account needs read access to the repository contents, including any private repository you select. The file is read from the repository's default branch.
+In Open Flow, connect GitHub and edit the owner, repository and complete file path in **Read GitHub prompt file**. The GitHub account needs read access to the repository contents, including any private repository you select. The file is read from the repository's default branch.
 
 Use Run and supply a `variables` object. For a prompt containing `Write about {{ product }} for {{ profile.company }}.`, supply:
 

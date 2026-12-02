@@ -13,7 +13,7 @@ Read the Hacker News front page for the same UTC calendar day across years, choo
 
 ## Setup
 
-In Open Flow, select a configured `gemini-3.8-flash` model in **Summarize yearly headlines**, connect your Telegram bot in **Send HN lookback**, and replace the chat ID.
+In Open Flow, connect your Telegram bot in **Send HN lookback** and replace the chat ID.
 
 Review the schedule, then publish and enable the workflow. The workflow runs daily at 21:00 UTC. Dates are calculated in UTC; changing the trigger timezone does not change this calendar basis.
 

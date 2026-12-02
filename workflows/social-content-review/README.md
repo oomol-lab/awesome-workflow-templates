@@ -13,7 +13,7 @@ Generate a set of social content, then review grammar, tone, formatting, and has
 
 ## Setup
 
-For Open Flow, select a configured `llama3:8b` model in every model step. Confirm that it serves `llama3:8b`. The native Ollama models send each step's generation budget as `num_predict`. You can choose another available model ; its wording and quality may differ.
+For Open Flow, import the JSON and review the prompts in **Generate platform drafts** and **Review platform drafts** if needed.
 
 In Open Flow, use Run and supply `topic`, `brand_voice`, and `target_audience`.
 

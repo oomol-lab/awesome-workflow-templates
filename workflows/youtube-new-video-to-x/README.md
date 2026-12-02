@@ -13,7 +13,7 @@ Check a YouTube channel every 30 minutes and publish an AI-written X post when t
 
 ## Setup and use
 
-Connect YouTube with read access and X with permission to create posts. Set your channel ID in **Set channel and time window**, configure the AI model and choose a schedule timezone. The default gpt-4o-mini snapshot has an announced January 14, 2027 shutdown; check the active model route and choose an available replacement. The source tutorial is available at [mrc.fm/ai2x](https://mrc.fm/ai2x).
+Connect YouTube with read access and X with permission to create posts. Set your channel ID in **Set channel and time window** and choose a schedule timezone. The source tutorial is available at [mrc.fm/ai2x](https://mrc.fm/ai2x).
 
 Each run searches videos from the channel created in the preceding 30 minutes, with a limit of one. The search retains YouTube's default relevance order; it does not guarantee the newest result. YouTube indexing delays, multiple uploads in one window, downtime or overlapping runs can cause missed or duplicate announcements. No persistent deduplication or catch-up is included. Open Flow fires on the minute in UTC by default. Open Flow returns posted:false for an empty result.
 

@@ -15,7 +15,7 @@ Find recent Who is hiring threads and save structured recruiting records from th
 
 Choose an available model on **Extract hiring details**. Configure your Airtable connection, base and table on **Create Airtable job**. Create text columns `company`, `title`, `location`, `type`, `salary`, `description`, `apply_url` and `company_url`. Hacker News reads need no login; enable its custom API access for the date-sorted phrase search.
 
-The source used `gpt-4o-mini`; choose an available model in each format.
+The workflow uses the built-in AI Agent to extract structured hiring details.
 
 ## Run
 

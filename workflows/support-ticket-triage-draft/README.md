@@ -20,5 +20,5 @@ Classify incoming support tickets by category and urgency, draft a customer repl
 ## Setup
 
 1. Import `templates/support-ticket-triage-draft.openflow.json` into Open Flow.
-2. Replace any placeholder values (such as `YOUR_SLACK_CHANNEL_ID` or `YOUR_GATEWAY_MODEL_ID`) with your own configuration.
+2. Replace any placeholder values (such as `YOUR_SLACK_CHANNEL_ID`) with your own configuration.
 3. Connect your required integrations (for example, Slack) and run or activate the workflow trigger.

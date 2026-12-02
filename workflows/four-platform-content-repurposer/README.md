@@ -18,7 +18,7 @@ Create a sheet named **Lite Log** with these headers in columns A–G:
 | Request ID | Title | Completed At | Twitter Thread | LinkedIn Post | Instagram Caption | Facebook Post |
 | --- | --- | --- | --- | --- | --- | --- |
 
-In Open Flow, select a configured `gpt-4o-mini-2024-07-18` model for all five model steps. Connect Google Sheets in **Log one complete draft set** and replace `YOUR_SPREADSHEET_ID`. Use **Test a content brief** with a `request` object, or publish the webhook and POST the object directly:
+In Open Flow, connect Google Sheets in **Log one complete draft set** and replace `YOUR_SPREADSHEET_ID`. Use **Test a content brief** with a `request` object, or publish the webhook and POST the object directly:
 
 ```json
 {
@@ -30,7 +30,7 @@ In Open Flow, select a configured `gpt-4o-mini-2024-07-18` model for all five mo
 
 `content` must be a string containing at least 50 characters after trimming its outer whitespace; `text` is accepted as an alternative. The original content is sent without trimming. Missing or empty `title` becomes `Untitled`; `brand_voice` defaults to `professional yet approachable`.
 
-The workflow uses the model snapshot above, JSON object mode, the original system prompts, temperatures and generation budgets. OpenAI has [announced its shutdown on January 14, 2027](https://developers.openai.com/api/docs/deprecations/). Select an available compatible model before that date and check its draft quality and parameter support again.
+The workflow uses JSON object mode and the original system prompts across all five steps.
 
 ## Behavior
 

@@ -15,7 +15,7 @@ Send a song description to your Telegram bot. A model turns it into a Spotify se
 
 Connect **Telegram song request** to your bot. Choose the model service on **Identify artist and song query**. Select the same Spotify account on all five Spotify action nodes. Playback controls require Spotify Premium, the `user-modify-playback-state` scope and an active Spotify device; reading the current item requires `user-read-currently-playing`. Open Spotify on that device before sending a request.
 
-The model is `gpt-4o-mini`, with provider-default generation settings. OpenAI lists its retirement as January 14, 2027; replace it before that date. This is one generation step. No workflow-level retries are configured; model or managed Provider transports may have their own retry behavior.
+This uses one AI Agent generation step. No workflow-level retries are configured; model or managed Provider transports may have their own retry behavior.
 
 Anyone allowed to send a request to this bot can control the connected Spotify account. Configure the Telegram trigger’s allowed user/chat IDs for your intended users. Open Flow’s empty lists accept all users/chats, matching the source. The bot does not select a different Spotify account based on the sender.
 

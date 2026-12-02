@@ -19,7 +19,7 @@ For Open Flow, import the JSON and configure:
 | --- | --- |
 | Weekday morning | Confirm the schedule and timezone. The template starts at `08:00 UTC`, Monday–Friday. |
 | Read unread email | Connect the Gmail account to summarize. |
-| Summarize email | Configure access to `gpt-4o-mini`, or select a model supported by your deployment. Edit the prompt to change the output language or priorities. |
+| Summarize email | Edit the prompt to change the output language or priorities. |
 | Format digest | Set `timezone` to match the schedule timezone for the date in the heading. |
 | Send digest | Connect your Telegram bot and replace `@YOUR_TELEGRAM_CHANNEL` with your destination. |
 

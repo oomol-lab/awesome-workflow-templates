@@ -21,5 +21,5 @@ Reddit の議論を定期的にスキャンし、AI で購買意向やフィー�
 ## セットアップ
 
 1. `templates/reddit-intent-monitor.openflow.json` を Open Flow にインポートします。
-2. プレースホルダー値（`YOUR_SLACK_CHANNEL_ID` や `YOUR_GATEWAY_MODEL_ID` など）をご自身の設定に置き換えます。
+2. プレースホルダー値（`YOUR_SLACK_CHANNEL_ID` など）をご自身の設定に置き換えます。
 3. 必要な連携（TikHub や Slack など）を接続し、ワークフローのトリガーを実行または有効化します。

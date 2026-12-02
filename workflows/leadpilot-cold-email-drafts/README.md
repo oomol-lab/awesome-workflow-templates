@@ -15,7 +15,7 @@ Supply a lead list and sender brief. Generate a personalized cold email and a fo
 
 Create a **Lite Pipeline** sheet with these headers in order: `Name`, `Email`, `Title`, `Company`, `Subject Line`, `Email Body`, `Follow-up`, `Generated At`, `Sent`. Select your Google Sheets account and spreadsheet on the save node. The template appends one row per lead with `Sent` set to `No`; it does not send email or change that flag later. `Follow-up` stores the follow-up body. The follow-up subject is retained in the returned draft object.
 
-Configure the generation node with the source model, `gpt-4o-mini`, temperature `0.7`, an 800-token output budget and JSON object mode. Open Flow uses its native LLM node to retain these generation settings and its per-lead retry boundary. Its model service must expose that route. OpenAI’s [model page](https://developers.openai.com/api/docs/models/gpt-4o-mini) currently lists `gpt-4o-mini-2024-07-18` as this alias’s default snapshot. Its [deprecation notice](https://developers.openai.com/api/docs/deprecations) names that snapshot for shutdown on January 14, 2027. Recheck your service’s alias routing and update/test the generation settings before that date; a provider’s alias can change. Model availability depends on your service/account. Both inspected adapters send `max_tokens: 800` and JSON object mode. Open Flow adds a JSON instruction before the source system prompt. Generated wording can differ.
+Open Flow uses its native AI Agent node with structured JSON output and the original system prompt. Generated wording can differ.
 
 Protect the published POST webhook using your deployment's access controls. This template does not add caller authentication. Send a lead object directly or a `leads` array with sender settings:
 

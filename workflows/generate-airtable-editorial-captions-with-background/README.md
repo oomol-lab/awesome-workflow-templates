@@ -13,7 +13,7 @@ Create Instagram captions for new Airtable editorial records using audience back
 
 ## Setup
 
-Connect Airtable and configure the same base and editorial table in the trigger, read and update nodes. Configure the background table and record in the Agent tool. The editorial table needs created_at, Briefing, SoMe_Text_KI, Posten and Werbeanzeige fields. Configure a tool-capable model with access to gpt-5.4-mini. Enable persistent State and prevent overlapping executions.
+Connect Airtable and configure the same base and editorial table in the trigger, read and update nodes. Configure the background table and record in the Agent tool. The editorial table needs created_at, Briefing, SoMe_Text_KI, Posten and Werbeanzeige fields. Enable persistent State and prevent overlapping executions.
 
 ## Behavior
 

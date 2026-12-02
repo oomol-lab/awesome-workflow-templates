@@ -15,9 +15,9 @@ Classify WordPress post titles into one of your existing categories, validate th
 
 The Open Flow JSON contains two workflows, **WordPress Post Categorizer** and **WordPress Category Classifier**. Import the bundle so both are created together. Configure the model service on the classifier, publish that worker, and refresh the `classify-post` workflow capability on **Classify one post title** in the main workflow. Select the imported classifier as its target. The shared file has no published revision; the worker must be configured, published and refreshed before remote execution.
 
-Use the same WordPress account on **Read one WordPress post page** and **Apply one validated category**. The account must be able to read the posts and edit their categories. The model is `gpt-5-mini`, with provider-default generation settings.
+Use the same WordPress account on **Read one WordPress post page** and **Apply one validated category**. The account must be able to read the posts and edit their categories.
 
-OpenAI lists December 11, 2026 as the [shutdown date for `gpt-5-mini`](https://developers.openai.com/api/docs/deprecations/). Select an available model before that date and recheck category responses and the selected model’s generation settings.
+The workflow uses the built-in AI Agent to assign one validated category per post.
 
 ## Run
 

@@ -15,7 +15,7 @@ Generate a short tweet draft and save it with its hashtag in Airtable. Run it ma
 
 Create an Airtable table with text fields named `Hashtag` and `Content`.
 
-For Open Flow, import the JSON, edit the hashtag list in **Choose hashtag**, select a configured `gpt-4o-mini` model in **Generate tweet draft**, and connect Airtable in **Save draft**. Replace the base and table IDs.
+For Open Flow, import the JSON, edit the hashtag list in **Choose hashtag**, and connect Airtable in **Save draft**. Replace the base and table IDs.
 
 Run the workflow manually. One run selects one hashtag and creates one Airtable record. It does not publish to X. Review facts, tone, hashtag choice, and length before using the draft. The prompt asks for fewer than 100 characters; that length is not enforced. Repeating a run creates another record.
 

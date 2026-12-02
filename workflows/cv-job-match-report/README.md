@@ -17,7 +17,7 @@ In Open Flow, supply `pdfUrl` and the complete `jobDescription` at the manual en
 
 Open Flow uses PDF.co as an additional document processor and requires its account. Text layout and extraction can differ. Verify extraction quality, particularly for scanned or complex-layout resumes; an empty/nontext result stops before assessment.
 
-The source model is `gpt-4o-mini`. OpenAI’s [model page](https://developers.openai.com/api/docs/models/gpt-4o-mini) lists `gpt-4o-mini-2024-07-18` as the current default snapshot; its [deprecation notice](https://developers.openai.com/api/docs/deprecations) names that snapshot for January 14, 2027 shutdown. Check your service's alias routing and update/test the workflow before that date. Open Flow uses a tool-free native Agent with one model round and structured output. Neither format adds temperature or token-budget overrides. Agent/model-service generation settings and output instructions differ, so matching scores and wording can differ.
+Open Flow uses a tool-free native Agent with one model round and structured output. Neither format adds temperature or token-budget overrides. Agent generation settings and output instructions differ, so matching scores and wording can differ.
 
 ## Result and review
 

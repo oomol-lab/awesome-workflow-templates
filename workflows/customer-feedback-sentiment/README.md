@@ -18,7 +18,7 @@ Create a sheet named `Feedback` with these headers in columns A–H:
 | Timestamp | Category | Customer Feedback | Customer Name | Customer contact | Entered by | Urgent? | Sentiment |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
-For Open Flow, connect Google Sheets in **Save classified feedback**, replace `YOUR_SPREADSHEET_ID`, and select a configured `gpt-4o-mini` model in **Classify feedback sentiment**. Publish and enable the workflow, then configure your form to POST JSON to its webhook URL:
+For Open Flow, connect Google Sheets in **Save classified feedback** and replace `YOUR_SPREADSHEET_ID`. Publish and enable the workflow, then configure your form to POST JSON to its webhook URL:
 
 ```json
 {

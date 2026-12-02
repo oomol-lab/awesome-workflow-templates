@@ -13,7 +13,7 @@ Generate 15–20 seed keywords for a B2B software product using its ideal custom
 
 ## Setup and use
 
-For Open Flow, select a configured `claude-sonnet-4-6` model in **Generate seed keywords**. Use Run and supply the five profile fields:
+For Open Flow, use Run and supply the five profile fields:
 
 ```json
 {

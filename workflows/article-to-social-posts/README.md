@@ -13,7 +13,7 @@ Repurpose an article or transcript into an X thread and LinkedIn post. The promp
 
 ## Use
 
-For Open Flow, import the JSON, select a configured `gpt-4o-mini` model in **Repurpose article**, and use Run. Supply the article as `source` and optional guidance as `voice_notes`. The output is `posts`.
+For Open Flow, import the JSON and use Run. Supply the article as `source` and optional guidance as `voice_notes`. The output is `posts`.
 
 The workflow normalizes whitespace and sends the first 9,000 characters to the model. It requests `===TWITTER THREAD===` and `===LINKEDIN POST===` sections, with 6–9 tweets and a 120–220-word LinkedIn post. For insufficient material, the requested output begins `[NEEDS-HUMAN]` with a reason. These are model instructions; review grounding, length, and wording before publishing. Nothing is posted automatically.
 

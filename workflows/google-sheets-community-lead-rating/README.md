@@ -17,9 +17,7 @@ Use a Google Sheet with exactly one of each `Timestamp`, `Email Address`, `Your 
 
 In Open Flow, replace the spreadsheet ID in the trigger, read and write nodes. Keep the same worksheet title in the trigger, read range and the planning node’s `sheetName` input. Select the target tab ID in the trigger (the initial `0` is a configurable first-tab value). The read range and planner initially use `Form Responses 1`; update both if your worksheet has another title.
 
-Configure the Open Flow deployment’s model gateway to serve `gpt-4.1`. Open Flow uses a single-round native Agent without tools and a structured result schema; its service-managed generation settings differ from the original chat node’s explicit temperature. Review sample applications against your community rules before enabling automatic updates.
-
-The original `gpt-4-turbo-preview` alias pointed to `gpt-4-0125-preview`; OpenAI shut it down on March 26, 2026 and lists `gpt-5` or `gpt-4.1` as replacements. This template uses the documented `gpt-4.1` replacement for this classification task. OpenAI also lists GPT-4.1 (`gpt-4.1-2025-04-14`) for shutdown on January 14, 2027. Update the model and recheck generation settings before that date. Model access depends on the configured account or gateway. [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations), [GPT-4 Turbo Preview](https://developers.openai.com/api/docs/models/gpt-4-turbo-preview), [GPT-4.1](https://developers.openai.com/api/docs/models/gpt-4.1).
+Open Flow uses a single-round native Agent without tools and a structured result schema. Review sample applications against your community rules before enabling automatic updates.
 
 ## Behavior
 

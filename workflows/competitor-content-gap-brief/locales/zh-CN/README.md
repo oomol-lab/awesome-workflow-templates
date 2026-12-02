@@ -20,5 +20,5 @@
 ## 配置步骤
 
 1. 将 `templates/competitor-content-gap-brief.openflow.json` 导入 Open Flow。
-2. 将占位值（如 `YOUR_SLACK_CHANNEL_ID` 或 `YOUR_GATEWAY_MODEL_ID`）替换为你自己的配置。
+2. 将占位值（如 `YOUR_SLACK_CHANNEL_ID`）替换为你自己的配置。
 3. 连接所需的集成（例如 Slack），然后运行或启用工作流触发器。

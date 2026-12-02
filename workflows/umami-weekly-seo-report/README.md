@@ -30,7 +30,7 @@ Create a Baserow Cloud table with these field names:
 
 1. In **Prepare report scope**, replace the API base and website UUID, then set the site label and processing timezone. An API base can include a deployment prefix, for example `https://analytics.your-domain.com/umami/api`.
 2. Create a secret Variable containing the self-hosted Umami API key, without the `Bearer ` prefix. Bind **Authentication Token** (`auth.token`) to this Variable on **Read site totals**, **Read current page visitors** and **Read previous page visitors**. The shared JSON contains no key or Variable binding.
-3. On **Summarize site traffic** and **Compare page visitors**, replace `YOUR_GATEWAY_MODEL_ID` with a model available through your Open Flow deployment’s model gateway. Configure both nodes. An OpenRouter model ID is not automatically a valid gateway model ID.
+3. Review the prompts on **Summarize site traffic** and **Compare page visitors** if you want to customize the report format.
 4. On **Save analytics report**, connect Baserow Cloud using a database token with create-row permission and replace the example table ID with your table’s ID.
 5. Check **Weekly analytics report** before enabling it. Its starting schedule is Thursday at 00:00 UTC. If you change timezone, update both the schedule and the processing timezone in **Prepare report scope**.
 

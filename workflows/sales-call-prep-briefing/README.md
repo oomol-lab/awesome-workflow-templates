@@ -20,5 +20,5 @@ Research an external meeting prospect from their company domain, generate a stru
 ## Setup
 
 1. Import `templates/sales-call-prep-briefing.openflow.json` into Open Flow.
-2. Replace any placeholder values (such as `YOUR_SLACK_CHANNEL_ID` or `YOUR_GATEWAY_MODEL_ID`) with your own configuration.
+2. Replace any placeholder values (such as `YOUR_SLACK_CHANNEL_ID`) with your own configuration.
 3. Connect your required integrations (for example, Slack) and run or activate the workflow trigger.

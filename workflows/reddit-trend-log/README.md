@@ -14,7 +14,7 @@ Create a sheet named `Trend Log` with these headers in columns A–E:
 | Date | Posts | Trends | Content Ideas | Sentiment |
 | --- | --- | --- | --- | --- |
 
-Connect TikHub in **Read hot Reddit posts** (via OOMOL-provided access or your TikHub API token) and change `SaaS` in `request.query.subreddit_name` to your subreddit name without `r/`. Connect Google Sheets in **Save trend analysis** and replace `YOUR_SPREADSHEET_ID`. Select a configured `gpt-4o-mini` model in **Analyze Reddit trends** and confirm the schedule timezone, initially UTC.
+Connect TikHub in **Read hot Reddit posts** (via OOMOL-provided access or your TikHub API token) and change `SaaS` in `request.query.subreddit_name` to your subreddit name without `r/`. Connect Google Sheets in **Save trend analysis**, replace `YOUR_SPREADSHEET_ID`, and confirm the schedule timezone, initially UTC.
 
 ## Behavior
 

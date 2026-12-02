@@ -13,7 +13,7 @@ Route one submitted feedback message to a department in Discord. The model write
 
 ## Setup and use
 
-Select a configured `gpt-4o-mini-2024-07-18` model in **Classify service feedback**. The workflow uses temperature `0.5` and a 500-token completion budget. The default snapshot remains available now and has an [announced shutdown on January 14, 2027](https://developers.openai.com/api/docs/deprecations/). Choose a compatible available model before that date and check classification quality again.
+Review the classification prompt in **Classify service feedback** if needed.
 
 Connect a Discord bot that can send messages in the chosen customer-success, IT, and support channels. Set the three channel IDs on their message nodes. This uses bot accounts ; incoming-webhook URLs from the source are replaced by normal account and channel configuration.
 

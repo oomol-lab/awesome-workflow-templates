@@ -13,7 +13,7 @@ Ask a model for state and city data and repair an answer that does not match the
 
 ## Setup and use
 
-Configure the language model on both model nodes. Run manually to ask for the five largest US states by area and the three largest cities and populations for each. Both calls use gpt-4o-mini-2024-07-18; configure a compatible replacement before its [January 14, 2027 shutdown](https://developers.openai.com/api/docs/deprecations/).
+Run manually to ask for the five largest US states by area and the three largest cities and populations for each.
 
 ## Behavior
 

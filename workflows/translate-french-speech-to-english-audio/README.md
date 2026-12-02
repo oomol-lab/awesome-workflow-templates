@@ -15,7 +15,7 @@ Generate French speech from text, transcribe it, translate the transcript into E
 
 Use only text and audio that can be public. In Open Flow, both generated recordings are uploaded to Connector storage with public-read download URLs. Anyone with a URL can download that recording. Automatic expiry has not been verified; retention depends on the storage deployment. A later failure can leave the earlier French recording hosted.
 
-Connect ElevenLabs in **Generate French speech** and **Generate English speech**. Your voice must support French and English, with allowance for `eleven_multilingual_v2`. The Open Flow Connector deployment must have file transit enabled. Connect OpenAI in **Transcribe the French audio**, and select a configured `gpt-4o-mini-2024-07-18` model in **Translate into English**.
+Connect ElevenLabs in **Generate French speech** and **Generate English speech**. Your voice must support French and English, with allowance for `eleven_multilingual_v2`. The Open Flow Connector deployment must have file transit enabled. Connect OpenAI in **Transcribe the French audio**.
 
 Use Run and supply:
 
@@ -36,7 +36,7 @@ Open Flow returns `frenchTranscript`, `englishText`, `frenchAudio` and `englishA
 
 Two speech generations, one transcription and one translation step consume the selected services' allowances. No workflow-level retries are configured. A failed speech, transcription or translation step stops later work. There is no rollback of generated or hosted audio. Service request limits still apply; Whisper accepts files up to 25 MB, and long text can reach generation or transfer limits. The workflow checks returned file references and audio MIME types; it does not verify speech or translation accuracy. Review the text and listen before sharing a recording, and disclose that its voice is AI-generated.
 
-OpenAI has announced shutdown of the default [translator snapshot on January 14, 2027](https://developers.openai.com/api/docs/deprecations/) and [`whisper-1` on February 26, 2027](https://developers.openai.com/api/docs/guides/speech-to-text). Configure compatible replacements before those dates and verify their request and response formats. This template retains the source transcription endpoint; it uses a separate text translation step.
+OpenAI has announced shutdown of [`whisper-1` on February 26, 2027](https://developers.openai.com/api/docs/guides/speech-to-text). Configure a compatible transcription replacement before that date and verify its request and response formats. This template retains the source transcription endpoint; it uses a separate text translation step.
 
 <details>
 <summary>In n8n</summary>

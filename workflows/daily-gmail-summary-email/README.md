@@ -15,7 +15,7 @@ Read matching Gmail snippets, summarize the key points and named action items, a
 
 In **Prepare window and recipients**, replace `YOUR_GMAIL_SEARCH_SCOPE` with a Gmail search expression, such as `to:you@example.com`, set your recipient, and configure optional CC addresses as an array. Use plain email addresses. The search scope is combined with the reporting dates. Spam and Trash are excluded.
 
-In Open Flow, select your Gmail account on **Read one Gmail message page**, **Read one email metadata** and **Send summary email**. The two visible feedback loops read one page or message in each Connector execution. Code only accumulates IDs and the five summary fields. Configure an available gateway model on **Summarize emails and action items**.
+In Open Flow, select your Gmail account on **Read one Gmail message page**, **Read one email metadata** and **Send summary email**. The two visible feedback loops read one page or message in each Connector execution. Code only accumulates IDs and the five summary fields.
 
 ## Reporting window
 
